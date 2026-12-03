@@ -49,8 +49,8 @@ function getResendClient(): Resend | null {
   return _resendClient;
 }
 
-const SITE = 'https://mandtech-1chv.vercel.app';
-const ADMIN_PORTAL = 'https://mandtech-admin.vercel.app';
+const SITE = (process.env.SITE_URL || 'https://mandtech-1chv.vercel.app').replace(/\/+$/, '');
+const ADMIN_PORTAL = (process.env.ADMIN_PORTAL_URL || 'https://mandtech-admin.vercel.app').replace(/\/+$/, '');
 const getAdminEmail = () => process.env.ADMIN_ALERT_EMAIL || process.env.ADMIN_EMAIL || process.env.GMAIL_USER || 'mandtechserviceslimited@gmail.com';
 
 export async function getAdminAlertRecipients(): Promise<string[]> {

@@ -41,10 +41,15 @@ app.use(cors({
       'http://localhost:5173',
       'http://localhost:5174',
       'http://localhost:3000',
+      'https://mandtech.com.ng',
+      'https://www.mandtech.com.ng',
+      'https://admin.mandtech.com.ng',
       'https://mandtech-1chv.vercel.app',
       'https://mandtech-admin.vercel.app',
-      ...(process.env.EXTRA_ORIGINS?.split(',') ?? []).map(o => o.trim()),
-    ];
+      ...(process.env.SITE_URL ? [process.env.SITE_URL.trim().replace(/\/+$/, '')] : []),
+      ...(process.env.ADMIN_PORTAL_URL ? [process.env.ADMIN_PORTAL_URL.trim().replace(/\/+$/, '')] : []),
+      ...(process.env.EXTRA_ORIGINS?.split(',') ?? []).map(o => o.trim().replace(/\/+$/, '')),
+    ].filter(Boolean);
 
     // Allow all vercel preview and production deployments for mandtech
     if (
