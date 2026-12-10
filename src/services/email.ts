@@ -402,16 +402,23 @@ export async function sendAdminSparePartsAlert(req: {
   email: string;
   phone: string;
   notes?: string | null;
+  requires_servicing?: boolean;
 }): Promise<void> {
   const html = layout(`
     <p class="greeting" style="color:#7c3aed;">🔧 New OEM Spare Parts Request</p>
     <p>A new spare parts requisition has been submitted from the storefront.</p>
+
+    ${req.requires_servicing ? `
+    <div style="margin: 14px 0; padding: 12px 14px; border-radius: 8px; background: #fffbeb; border: 1px solid #f59e0b; color: #92400e; font-size: 13px; font-weight: 700;">
+      🛠️ SERVICING REQUESTED — Supply Parts + Mandtech On-Site Servicing
+    </div>` : ''}
 
     <div class="info-box">
       <div class="info-row"><span class="info-label">Reference ID</span><span class="info-value" style="font-family:monospace;font-size:14px;color:#7c3aed;">SPR-${req.id.slice(0, 8).toUpperCase()}</span></div>
       <div class="info-row"><span class="info-label">Company</span><span class="info-value"><strong>${req.company_name}</strong></span></div>
       <div class="info-row"><span class="info-label">Brand</span><span class="info-value">${req.brand}</span></div>
       <div class="info-row"><span class="info-label">Part / Component</span><span class="info-value"><strong>${req.part_name}</strong></span></div>
+      <div class="info-row"><span class="info-label">Service Scope</span><span class="info-value">${req.requires_servicing ? '<strong>Parts + Mandtech On-Site Servicing</strong>' : 'Supply Parts Only'}</span></div>
       <div class="info-row"><span class="info-label">Contact Email</span><span class="info-value"><a href="mailto:${req.email}">${req.email}</a></span></div>
       <div class="info-row"><span class="info-label">Telephone</span><span class="info-value"><a href="tel:${req.phone}">${req.phone}</a></span></div>
       ${req.notes ? `<div class="info-row"><span class="info-label">Notes</span><span class="info-value">${req.notes}</span></div>` : ''}
@@ -422,7 +429,8 @@ export async function sendAdminSparePartsAlert(req: {
     </div>
   `);
 
-  await sendEmailToAdmins(`🔧 SPARE PARTS RFQ — ${req.company_name} (${req.brand} - ${req.part_name})`, html);
+  const subjectSuffix = req.requires_servicing ? ' [+ SERVICING]' : '';
+  await sendEmailToAdmins(`🔧 SPARE PARTS RFQ${subjectSuffix} — ${req.company_name} (${req.brand} - ${req.part_name})`, html);
 }
 
 /* ── 3d. Admin Leasing & Rental Request Alert ────────────── */

@@ -8,21 +8,24 @@ export const sparePartsRequestsRouter = Router();
 export const adminSparePartsRequestsRouter = Router();
 
 // ── DB Bootstrap ────────────────────────────────────────────────────────────
-// Run once on startup to ensure the table exists
+// Run once on startup to ensure the table and columns exist
 pool.query(`
   CREATE TABLE IF NOT EXISTS spare_parts_requests (
-    id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    brand       TEXT NOT NULL,
-    part_name   TEXT NOT NULL,
-    company_name TEXT NOT NULL,
-    email       TEXT NOT NULL,
-    phone       TEXT NOT NULL,
-    notes       TEXT,
-    status      TEXT NOT NULL DEFAULT 'new'
-                  CHECK (status IN ('new','contacted','quoted','closed')),
-    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
-  )
+    id                 UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    brand              TEXT NOT NULL,
+    part_name          TEXT NOT NULL,
+    company_name       TEXT NOT NULL,
+    email              TEXT NOT NULL,
+    phone              TEXT NOT NULL,
+    notes              TEXT,
+    requires_servicing BOOLEAN NOT NULL DEFAULT FALSE,
+    status             TEXT NOT NULL DEFAULT 'new'
+                         CHECK (status IN ('new','contacted','quoted','closed')),
+    created_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at         TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  );
+  ALTER TABLE spare_parts_requests
+    ADD COLUMN IF NOT EXISTS requires_servicing BOOLEAN NOT NULL DEFAULT FALSE;
 `).catch((err: Error) => console.error('[spare_parts_requests] table bootstrap error:', err.message));
 
 // ── Zod Schemas ──────────────────────────────────────────────────────────────
@@ -42,12 +45,13 @@ const PART_NAMES = [
 ] as const;
 
 const createRequestSchema = z.object({
-  brand:        z.string().min(1, 'Brand is required'),
-  part_name:    z.string().min(1, 'Part name is required'),
-  company_name: z.string().min(1, 'Company name is required'),
-  email:        z.string().email('Valid email address is required'),
-  phone:        z.string().min(5, 'Valid phone number is required'),
-  notes:        z.string().optional().default(''),
+  brand:              z.string().min(1, 'Brand is required'),
+  part_name:          z.string().min(1, 'Part name is required'),
+  company_name:       z.string().min(1, 'Company name is required'),
+  email:              z.string().email('Valid email address is required'),
+  phone:              z.string().min(5, 'Valid phone number is required'),
+  notes:              z.string().optional().default(''),
+  requires_servicing: z.boolean().optional().default(false),
 });
 
 const updateStatusSchema = z.object({
@@ -59,10 +63,10 @@ const updateStatusSchema = z.object({
 sparePartsRequestsRouter.post('/', validate(createRequestSchema), async (req: Request, res: Response) => {
   const d = req.body as z.infer<typeof createRequestSchema>;
   const result = await pool.query(
-    `INSERT INTO spare_parts_requests (brand, part_name, company_name, email, phone, notes)
-     VALUES ($1, $2, $3, $4, $5, $6)
-     RETURNING id, brand, part_name, company_name, email, phone, status, notes, created_at`,
-    [d.brand, d.part_name, d.company_name, d.email, d.phone, d.notes || null]
+    `INSERT INTO spare_parts_requests (brand, part_name, company_name, email, phone, notes, requires_servicing)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)
+     RETURNING id, brand, part_name, company_name, email, phone, requires_servicing, status, notes, created_at`,
+    [d.brand, d.part_name, d.company_name, d.email, d.phone, d.notes || null, Boolean(d.requires_servicing)]
   );
   res.status(201).json({
     message: 'Spare parts request submitted successfully. A Mandtech parts specialist will contact you within 24 hours.',
@@ -79,6 +83,7 @@ sparePartsRequestsRouter.post('/', validate(createRequestSchema), async (req: Re
     email: row.email,
     phone: row.phone,
     notes: row.notes,
+    requires_servicing: Boolean(row.requires_servicing),
   }).catch((err) => console.error('[EmailAlert] Failed to dispatch spare parts alert:', err.message));
 });
 
@@ -91,7 +96,8 @@ adminSparePartsRequestsRouter.get('/stats', async (_req: Request, res: Response)
         COUNT(*) FILTER (WHERE status = 'new')       AS new_count,
         COUNT(*) FILTER (WHERE status = 'contacted') AS contacted_count,
         COUNT(*) FILTER (WHERE status = 'quoted')    AS quoted_count,
-        COUNT(*) FILTER (WHERE status = 'closed')    AS closed_count
+        COUNT(*) FILTER (WHERE status = 'closed')    AS closed_count,
+        COUNT(*) FILTER (WHERE requires_servicing = TRUE) AS servicing_count
       FROM spare_parts_requests
     `),
     pool.query(`
@@ -108,11 +114,12 @@ adminSparePartsRequestsRouter.get('/stats', async (_req: Request, res: Response)
   const b = brandCounts.rows[0];
   res.json({
     data: {
-      total:     Number(c.total),
-      new:       Number(c.new_count),
-      contacted: Number(c.contacted_count),
-      quoted:    Number(c.quoted_count),
-      closed:    Number(c.closed_count),
+      total:              Number(c.total),
+      new:                Number(c.new_count),
+      contacted:          Number(c.contacted_count),
+      quoted:             Number(c.quoted_count),
+      closed:             Number(c.closed_count),
+      servicing_requested: Number(c.servicing_count),
       brands: {
         atlas_copco:    Number(b.atlas_copco),
         sullair:        Number(b.sullair),
@@ -125,7 +132,7 @@ adminSparePartsRequestsRouter.get('/stats', async (_req: Request, res: Response)
 
 // ── Admin: GET /api/admin/spare-parts-requests ─────────────────────────────
 adminSparePartsRequestsRouter.get('/', async (req: Request, res: Response) => {
-  const { status, brand, search, page = '1', limit = '20' } = req.query;
+  const { status, brand, requires_servicing, search, page = '1', limit = '20' } = req.query;
   const p = Math.max(1, parseInt(page as string, 10));
   const l = Math.min(100, Math.max(1, parseInt(limit as string, 10)));
   const offset = (p - 1) * l;
@@ -135,6 +142,10 @@ adminSparePartsRequestsRouter.get('/', async (req: Request, res: Response) => {
 
   if (status) { params.push(status); conditions.push(`status = $${params.length}`); }
   if (brand)  { params.push(brand);  conditions.push(`brand = $${params.length}`); }
+  if (requires_servicing === 'true' || requires_servicing === 'false') {
+    params.push(requires_servicing === 'true');
+    conditions.push(`requires_servicing = $${params.length}`);
+  }
   if (search) {
     params.push(`%${search}%`);
     const idx = params.length;
