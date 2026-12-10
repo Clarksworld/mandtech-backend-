@@ -8,25 +8,41 @@ export const sparePartsRequestsRouter = Router();
 export const adminSparePartsRequestsRouter = Router();
 
 // ── DB Bootstrap ────────────────────────────────────────────────────────────
-// Run once on startup to ensure the table and columns exist
-pool.query(`
-  CREATE TABLE IF NOT EXISTS spare_parts_requests (
-    id                 UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    brand              TEXT NOT NULL,
-    part_name          TEXT NOT NULL,
-    company_name       TEXT NOT NULL,
-    email              TEXT NOT NULL,
-    phone              TEXT NOT NULL,
-    notes              TEXT,
-    requires_servicing BOOLEAN NOT NULL DEFAULT FALSE,
-    status             TEXT NOT NULL DEFAULT 'new'
-                         CHECK (status IN ('new','contacted','quoted','closed')),
-    created_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at         TIMESTAMPTZ NOT NULL DEFAULT NOW()
-  );
-  ALTER TABLE spare_parts_requests
-    ADD COLUMN IF NOT EXISTS requires_servicing BOOLEAN NOT NULL DEFAULT FALSE;
-`).catch((err: Error) => console.error('[spare_parts_requests] table bootstrap error:', err.message));
+let schemaReadyPromise: Promise<void> | null = null;
+
+function ensureSparePartsSchema(): Promise<void> {
+  if (!schemaReadyPromise) {
+    schemaReadyPromise = (async () => {
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS spare_parts_requests (
+          id                 UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          brand              TEXT NOT NULL,
+          part_name          TEXT NOT NULL,
+          company_name       TEXT NOT NULL,
+          email              TEXT NOT NULL,
+          phone              TEXT NOT NULL,
+          notes              TEXT,
+          requires_servicing BOOLEAN NOT NULL DEFAULT FALSE,
+          status             TEXT NOT NULL DEFAULT 'new'
+                               CHECK (status IN ('new','contacted','quoted','closed')),
+          created_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          updated_at         TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+      `);
+      await pool.query(`
+        ALTER TABLE spare_parts_requests
+          ADD COLUMN IF NOT EXISTS requires_servicing BOOLEAN NOT NULL DEFAULT FALSE
+      `);
+    })().catch((err: Error) => {
+      schemaReadyPromise = null;
+      console.error('[spare_parts_requests] table bootstrap error:', err.message);
+      throw err;
+    });
+  }
+  return schemaReadyPromise;
+}
+
+ensureSparePartsSchema().catch(() => {});
 
 // ── Zod Schemas ──────────────────────────────────────────────────────────────
 const BRANDS = ['ATLAS COPCO', 'SULLAIR', 'INGERSOLL RAND', 'DENAIR'] as const;
@@ -61,6 +77,7 @@ const updateStatusSchema = z.object({
 
 // ── Public: POST /api/spare-parts-requests ──────────────────────────────────
 sparePartsRequestsRouter.post('/', validate(createRequestSchema), async (req: Request, res: Response) => {
+  await ensureSparePartsSchema();
   const d = req.body as z.infer<typeof createRequestSchema>;
   const result = await pool.query(
     `INSERT INTO spare_parts_requests (brand, part_name, company_name, email, phone, notes, requires_servicing)
@@ -89,6 +106,7 @@ sparePartsRequestsRouter.post('/', validate(createRequestSchema), async (req: Re
 
 // ── Admin: GET /api/admin/spare-parts-requests/stats ───────────────────────
 adminSparePartsRequestsRouter.get('/stats', async (_req: Request, res: Response) => {
+  await ensureSparePartsSchema();
   const [counts, brandCounts] = await Promise.all([
     pool.query(`
       SELECT
@@ -132,6 +150,7 @@ adminSparePartsRequestsRouter.get('/stats', async (_req: Request, res: Response)
 
 // ── Admin: GET /api/admin/spare-parts-requests ─────────────────────────────
 adminSparePartsRequestsRouter.get('/', async (req: Request, res: Response) => {
+  await ensureSparePartsSchema();
   const { status, brand, requires_servicing, search, page = '1', limit = '20' } = req.query;
   const p = Math.max(1, parseInt(page as string, 10));
   const l = Math.min(100, Math.max(1, parseInt(limit as string, 10)));
@@ -168,6 +187,7 @@ adminSparePartsRequestsRouter.get('/', async (req: Request, res: Response) => {
 
 // ── Admin: GET /api/admin/spare-parts-requests/:id ─────────────────────────
 adminSparePartsRequestsRouter.get('/:id', async (req: Request, res: Response) => {
+  await ensureSparePartsSchema();
   const result = await pool.query(`SELECT * FROM spare_parts_requests WHERE id = $1`, [req.params.id]);
   if (!result.rows[0]) { res.status(404).json({ error: 'Request not found' }); return; }
   res.json({ data: result.rows[0] });
@@ -175,6 +195,7 @@ adminSparePartsRequestsRouter.get('/:id', async (req: Request, res: Response) =>
 
 // ── Admin: PATCH /api/admin/spare-parts-requests/:id/status ───────────────
 adminSparePartsRequestsRouter.patch('/:id/status', validate(updateStatusSchema), async (req: Request, res: Response) => {
+  await ensureSparePartsSchema();
   const { status, notes } = req.body as z.infer<typeof updateStatusSchema>;
   const result = await pool.query(
     `UPDATE spare_parts_requests SET status=$1, notes=COALESCE($2, notes), updated_at=NOW() WHERE id=$3 RETURNING *`,
@@ -186,6 +207,7 @@ adminSparePartsRequestsRouter.patch('/:id/status', validate(updateStatusSchema),
 
 // ── Admin: DELETE /api/admin/spare-parts-requests/:id ─────────────────────
 adminSparePartsRequestsRouter.delete('/:id', async (req: Request, res: Response) => {
+  await ensureSparePartsSchema();
   const result = await pool.query(`DELETE FROM spare_parts_requests WHERE id=$1 RETURNING id`, [req.params.id]);
   if (!result.rows[0]) { res.status(404).json({ error: 'Request not found' }); return; }
   res.json({ message: 'Request deleted', id: req.params.id });
