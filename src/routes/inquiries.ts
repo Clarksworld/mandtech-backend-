@@ -13,6 +13,43 @@ import {
 export const inquiriesRouter = Router();
 export const adminInquiriesRouter = Router();
 
+let inquiriesServicingSchemaReady: Promise<void> | null = null;
+
+function ensureInquiriesServicingSchema(): Promise<void> {
+  if (!inquiriesServicingSchemaReady) {
+    inquiriesServicingSchemaReady = (async () => {
+      await pool.query(`
+        ALTER TABLE inquiries
+          ADD COLUMN IF NOT EXISTS requires_servicing BOOLEAN NOT NULL DEFAULT FALSE,
+          ADD COLUMN IF NOT EXISTS service_ticket_id TEXT;
+      `);
+      await ensureSourceClaimColumns('enquiry');
+    })().catch((err: Error) => {
+      inquiriesServicingSchemaReady = null;
+      console.error('[inquiries] schema migration error:', err.message);
+      throw err;
+    });
+  }
+  return inquiriesServicingSchemaReady;
+}
+
+ensureInquiriesServicingSchema().catch(() => {});
+
+function detectServicingRequired(interests: string[], message: string, explicit?: boolean): boolean {
+  if (explicit === true) return true;
+  const hay = [...interests, message].join(' ').toLowerCase();
+  return (
+    hay.includes('on-site servicing') ||
+    hay.includes('mandtech servicing') ||
+    hay.includes('on-site maintenance') ||
+    hay.includes('preventive/corrective maintenance') ||
+    hay.includes('deputation of engineers') ||
+    hay.includes('installation') ||
+    hay.includes('troubleshooting') ||
+    hay.includes('commissioning')
+  );
+}
+
 const inquirySchema = z.object({
   name:                z.string().min(2),
   company:             z.string().min(1),
@@ -21,16 +58,19 @@ const inquirySchema = z.object({
   message:             z.string().min(5),
   equipment_interests: z.array(z.string()).default([]),
   newsletter_opt_in:   z.boolean().default(false),
+  requires_servicing:  z.boolean().optional(),
 });
 
 // ── Public: POST /api/inquiries ───────────────────────────
 inquiriesRouter.post('/', validate(inquirySchema), async (req: Request, res: Response) => {
+  await ensureInquiriesServicingSchema();
   const d = req.body as z.infer<typeof inquirySchema>;
+  const requiresServicing = detectServicingRequired(d.equipment_interests, d.message, d.requires_servicing);
   const result = await pool.query(
-    `INSERT INTO inquiries (name, company, email, phone, message, equipment_interests, newsletter_opt_in)
-     VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id, name, company, email, phone, message, equipment_interests, status, created_at`,
+    `INSERT INTO inquiries (name, company, email, phone, message, equipment_interests, newsletter_opt_in, requires_servicing)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id, name, company, email, phone, message, equipment_interests, requires_servicing, status, created_at`,
     [d.name, d.company, d.email, d.phone, d.message,
-     JSON.stringify(d.equipment_interests), d.newsletter_opt_in]
+     JSON.stringify(d.equipment_interests), d.newsletter_opt_in, requiresServicing]
   );
   res.status(201).json({
     message: 'Inquiry submitted successfully. A regional coordinator will respond within 2 hours.',
@@ -100,7 +140,7 @@ adminInquiriesRouter.get(['/stats', '/admin/stats'], async (_req: Request, res: 
 // ── Admin: GET /api/admin/inquiries ───────────────────────
 // Query params: status, equipment_class, search/q, page (default 1), limit (default 20)
 adminInquiriesRouter.get(['/', '/admin'], async (req: Request, res: Response) => {
-  await ensureSourceClaimColumns('enquiry');
+  await ensureInquiriesServicingSchema();
   const { status, equipment_class, search, q, page = '1', limit = '20' } = req.query;
   const offset = (Number(page) - 1) * Number(limit);
 

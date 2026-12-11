@@ -34,7 +34,8 @@ export function ensureSourceClaimColumns(sourceType: QuoteSourceType): Promise<v
         ADD COLUMN IF NOT EXISTS assigned_name TEXT,
         ADD COLUMN IF NOT EXISTS assigned_at TIMESTAMPTZ,
         ADD COLUMN IF NOT EXISTS quoted_invoice_id UUID,
-        ADD COLUMN IF NOT EXISTS quoted_invoice_number TEXT;
+        ADD COLUMN IF NOT EXISTS quoted_invoice_number TEXT,
+        ADD COLUMN IF NOT EXISTS service_ticket_id TEXT;
     `);
   })().catch((err: Error) => {
     schemaPromises.delete(sourceType);

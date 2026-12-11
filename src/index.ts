@@ -17,6 +17,7 @@ import { leasingRequestsRouter, adminLeasingRequestsRouter } from './routes/leas
 import { lubricantRequestsRouter, adminLubricantRequestsRouter } from './routes/lubricantRequests';
 import { ordersRouter, adminOrdersRouter } from './routes/orders';
 import { ticketsRouter, adminTicketsRouter }       from './routes/tickets';
+import trackRouter                                 from './routes/track';
 import { documentsRouter, adminDocumentsRouter }   from './routes/documents';
 import adminRouter                                 from './routes/admin';
 import invoicesRouter                              from './routes/invoices';
@@ -135,6 +136,7 @@ app.use('/api/leasing-requests', leasingRequestsRouter);
 app.use('/api/lubricant-requests', lubricantRequestsRouter);
 app.use('/api/orders', ordersRouter);
 app.use('/api/tickets',   ticketsRouter);
+app.use('/api/track',     trackRouter);
 app.use('/api/documents', documentsRouter);
 
 // ── Public Quotation / Invoice PDF Download (for WhatsApp & Email links) ──
