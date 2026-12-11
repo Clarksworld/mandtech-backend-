@@ -8,12 +8,107 @@ import { sendQuotationInvoiceEmail } from '../services/email';
 
 const router = Router();
 
-/** Auto-generate document number: QT-YYYY-XXXX or INV-YYYY-XXXX */
-function generateDocNumber(type: string = 'quotation'): string {
+let invoicesSchemaReady: Promise<void> | null = null;
+
+export function ensureInvoicesSchema(): Promise<void> {
+  if (!invoicesSchemaReady) {
+    invoicesSchemaReady = (async () => {
+      await pool.query(`
+        ALTER TABLE invoices
+          ADD COLUMN IF NOT EXISTS show_signature BOOLEAN NOT NULL DEFAULT TRUE,
+          ADD COLUMN IF NOT EXISTS source_type TEXT,
+          ADD COLUMN IF NOT EXISTS source_id TEXT,
+          ADD COLUMN IF NOT EXISTS created_by_email TEXT;
+      `);
+      await pool.query(`
+        CREATE INDEX IF NOT EXISTS idx_invoices_source
+          ON invoices(source_type, source_id)
+          WHERE source_type IS NOT NULL AND source_id IS NOT NULL;
+      `);
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS document_counters (
+          prefix   TEXT PRIMARY KEY,
+          last_seq INTEGER NOT NULL DEFAULT 0
+        );
+      `);
+    })().catch((err: Error) => {
+      invoicesSchemaReady = null;
+      console.error('[invoices] schema migration error:', err.message);
+      throw err;
+    });
+  }
+  return invoicesSchemaReady;
+}
+
+ensureInvoicesSchema().catch(() => {});
+
+function getDocPrefix(docType: string = 'quotation', templateMode?: string): string {
   const year = new Date().getFullYear();
-  const rand = Math.floor(1000 + Math.random() * 9000);
-  const prefix = type === 'invoice' ? 'INV' : 'QT';
-  return `${prefix}-${year}-${rand}`;
+  if (templateMode === 'leasing') return `ELC-${year}`;
+  if (docType === 'quotation') return `QT-${year}`;
+  return `MI-${year}`;
+}
+
+async function getMaxExistingSeq(prefix: string): Promise<number> {
+  const res = await pool.query(
+    `SELECT invoice_number FROM invoices WHERE invoice_number LIKE $1`,
+    [`${prefix}-%`]
+  );
+  let maxSeq = 0;
+  for (const row of res.rows) {
+    const numStr: string = row.invoice_number || '';
+    const suffix = numStr.slice(prefix.length + 1);
+    if (/^\d+$/.test(suffix)) {
+      const val = parseInt(suffix, 10);
+      if (val > maxSeq) maxSeq = val;
+    }
+  }
+  return maxSeq;
+}
+
+/** Preview next sequential document number without incrementing counter */
+async function peekNextDocNumber(docType: string = 'quotation', templateMode?: string): Promise<{ invoice_number: string; prefix: string }> {
+  await ensureInvoicesSchema();
+  const prefix = getDocPrefix(docType, templateMode);
+  const [counterRes, maxExisting] = await Promise.all([
+    pool.query('SELECT last_seq FROM document_counters WHERE prefix = $1', [prefix]),
+    getMaxExistingSeq(prefix),
+  ]);
+  const counterSeq = counterRes.rows[0]?.last_seq ? Number(counterRes.rows[0].last_seq) : 0;
+  const nextSeq = Math.max(counterSeq, maxExisting) + 1;
+  return {
+    prefix,
+    invoice_number: `${prefix}-${String(nextSeq).padStart(4, '0')}`,
+  };
+}
+
+/** Atomically allocate next unique sequential document number */
+async function allocateNextDocNumber(docType: string = 'quotation', templateMode?: string): Promise<string> {
+  await ensureInvoicesSchema();
+  const prefix = getDocPrefix(docType, templateMode);
+  const maxExisting = await getMaxExistingSeq(prefix);
+
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const seed = maxExisting + 1 + attempt;
+    const seqRes = await pool.query(
+      `INSERT INTO document_counters (prefix, last_seq)
+       VALUES ($1, $2)
+       ON CONFLICT (prefix) DO UPDATE
+         SET last_seq = GREATEST(document_counters.last_seq, $3) + 1
+       RETURNING last_seq`,
+      [prefix, seed, maxExisting]
+    );
+    const seq = Number(seqRes.rows[0].last_seq);
+    const candidate = `${prefix}-${String(seq).padStart(4, '0')}`;
+    const collision = await pool.query(
+      'SELECT id FROM invoices WHERE invoice_number = $1',
+      [candidate]
+    );
+    if (!collision.rows[0]) {
+      return candidate;
+    }
+  }
+  return `${prefix}-${Date.now().toString().slice(-6)}`;
 }
 
 const lineItemSchema = z.object({
@@ -27,26 +122,70 @@ const lineItemSchema = z.object({
 });
 
 const invoiceSchema = z.object({
-  doc_type:        z.enum(['quotation', 'invoice']).optional().default('quotation'),
-  invoice_number:  z.string().optional(),
-  company:         z.string().min(1),
-  contact_name:    z.string().min(1),
-  contact_phone:   z.string().optional().default(''),
-  email:           z.string().email(),
-  billing_address: z.string().optional().default(''),
-  sales_person:    z.string().optional().default(''),
-  client_ref:      z.string().optional().default(''),
-  line_items:      z.array(lineItemSchema).min(1),
-  discount_pct:    z.number().min(0).max(100).default(0),
-  vat_rate_pct:    z.number().min(0).max(100).default(7.5),
-  delivery_terms:  z.string().optional().default('EXW - Ex Works'),
-  bank_details:    z.string().optional().default(''),
-  amount_in_words: z.string().optional().default(''),
-  terms:           z.string().optional().default(''),
-  currency:        z.string().optional().default('NGN'),
-  notes:           z.string().optional().default(''),
-  status:          z.enum(['draft', 'sent', 'paid', 'cancelled']).default('draft'),
+  invoice_id:         z.string().uuid().optional().nullable(),
+  doc_type:           z.enum(['quotation', 'invoice']).optional().default('quotation'),
+  template_mode:      z.enum(['parts', 'leasing']).optional(),
+  invoice_number:     z.string().optional(),
+  auto_assign_number: z.boolean().optional(),
+  allow_auto_bump:    z.boolean().optional().default(true),
+  source_type:        z.string().optional().nullable(),
+  source_id:          z.string().optional().nullable(),
+  company:            z.string().min(1),
+  contact_name:       z.string().min(1),
+  contact_phone:      z.string().optional().default(''),
+  email:              z.string().email(),
+  billing_address:    z.string().optional().default(''),
+  sales_person:       z.string().optional().default(''),
+  client_ref:         z.string().optional().default(''),
+  line_items:         z.array(lineItemSchema).min(1),
+  discount_pct:       z.number().min(0).max(100).default(0),
+  vat_rate_pct:       z.number().min(0).max(100).default(7.5),
+  delivery_terms:     z.string().optional().default('EXW - Ex Works'),
+  bank_details:       z.string().optional().default(''),
+  amount_in_words:    z.string().optional().default(''),
+  terms:              z.string().optional().default(''),
+  currency:           z.string().optional().default('NGN'),
+  notes:              z.string().optional().default(''),
+  status:             z.enum(['draft', 'sent', 'paid', 'cancelled']).default('draft'),
+  show_signature:     z.boolean().optional().default(true),
 });
+
+async function syncSourceInvoiceLink(
+  sourceType: string | null | undefined,
+  sourceId: string | null | undefined,
+  invoiceId: string,
+  invoiceNumber: string,
+  userId: string | null,
+  userEmail: string | null
+): Promise<void> {
+  if (!sourceType || !sourceId) return;
+  const tableMap: Record<string, string> = {
+    spare_parts: 'spare_parts_requests',
+    compressor: 'compressor_requests',
+    leasing: 'leasing_requests',
+    lubricants: 'lubricant_requests',
+    order: 'orders',
+    enquiry: 'inquiries',
+  };
+  const tableName = tableMap[sourceType];
+  if (!tableName) return;
+
+  try {
+    await pool.query(
+      `UPDATE ${tableName}
+       SET quoted_invoice_id = $1,
+           quoted_invoice_number = $2,
+           assigned_to = COALESCE(assigned_to, $3),
+           assigned_name = COALESCE(assigned_name, $4),
+           updated_at = NOW()
+       WHERE id::text = $5`,
+      [invoiceId, invoiceNumber, userId, userEmail, sourceId]
+    );
+  } catch (err: any) {
+    // Non-fatal if source columns are still migrating or invalid source_id
+    console.warn(`[invoices] syncSourceInvoiceLink skipped (${sourceType}:${sourceId}):`, err.message);
+  }
+}
 
 function calcTotals(
   lineItems: Array<{ qty: number; unit_price: number }>,
@@ -61,8 +200,41 @@ function calcTotals(
   return { subtotal: +subtotal.toFixed(2), discountAmount, vatAmount, total };
 }
 
+// ── Admin: GET /api/admin/invoices/next-number ────────────
+router.get(['/next-number', '/admin/next-number'], async (req: Request, res: Response) => {
+  const docType = (req.query.doc_type as string) || 'quotation';
+  const templateMode = req.query.template_mode as string | undefined;
+  const next = await peekNextDocNumber(docType, templateMode);
+  res.json({ data: next });
+});
+
+// ── Admin: GET /api/admin/invoices/by-source ──────────────
+router.get(['/by-source', '/admin/by-source'], async (req: Request, res: Response) => {
+  await ensureInvoicesSchema();
+  const sourceType = ((req.query.source_type as string) || '').trim();
+  const sourceId = ((req.query.source_id as string) || '').trim();
+  if (!sourceId) {
+    res.status(400).json({ error: 'source_id is required' });
+    return;
+  }
+
+  const result = await pool.query(
+    `SELECT * FROM invoices
+     WHERE status != 'cancelled'
+       AND (
+         (source_id = $1 AND ($2 = '' OR source_type = $2 OR source_type IS NULL))
+         OR notes ILIKE $3
+         OR notes ILIKE $4
+       )
+     ORDER BY updated_at DESC, created_at DESC`,
+    [sourceId, sourceType, `%ID: ${sourceId}]%`, `%[ID: ${sourceId}]%`]
+  );
+  res.json({ data: result.rows });
+});
+
 // ── Admin: GET /api/admin/invoices ────────────────────────
 router.get(['/', '/admin'], async (req: Request, res: Response) => {
+  await ensureInvoicesSchema();
   const { status, page = '1', limit = '20' } = req.query;
   const offset = (Number(page) - 1) * Number(limit);
 
@@ -102,90 +274,171 @@ router.get(['/:id', '/admin/:id'], async (req: Request, res: Response) => {
 
 // ── Admin: POST /api/admin/invoices ───────────────────────
 router.post(['/', '/admin'], validate(invoiceSchema), async (req: AuthRequest, res: Response) => {
+  await ensureInvoicesSchema();
   const d = req.body as z.infer<typeof invoiceSchema>;
   const { subtotal, discountAmount, vatAmount, total } = calcTotals(
     d.line_items, d.discount_pct, d.vat_rate_pct
   );
 
-  let docNumber = d.invoice_number?.trim();
-  if (!docNumber) {
-    docNumber = generateDocNumber(d.doc_type);
-    // Ensure uniqueness (retry on collision)
-    for (let i = 0; i < 3; i++) {
-      const existing = await pool.query('SELECT id FROM invoices WHERE invoice_number = $1', [docNumber]);
-      if (!existing.rows[0]) break;
-      docNumber = generateDocNumber(d.doc_type);
+  const createdBy = req.user?.id ?? null;
+  const createdByEmail = req.user?.email ?? null;
+
+  // Explicit update of an existing saved draft/document by ID
+  if (d.invoice_id) {
+    const requestedNo = d.invoice_number?.trim();
+    if (requestedNo) {
+      const collision = await pool.query(
+        'SELECT id, invoice_number, created_by_email, status FROM invoices WHERE invoice_number = $1 AND id != $2',
+        [requestedNo, d.invoice_id]
+      );
+      if (collision.rows[0]) {
+        res.status(409).json({
+          error: `Document number ${requestedNo} is already used by another quotation/invoice.`,
+          conflict: collision.rows[0],
+        });
+        return;
+      }
+    }
+
+    const updated = await pool.query(
+      `UPDATE invoices SET
+         invoice_number = COALESCE(NULLIF($1, ''), invoice_number),
+         company = $2, contact_name = $3, contact_phone = $4, email = $5, billing_address = $6,
+         sales_person = $7, client_ref = $8, doc_type = $9, bank_details = $10, amount_in_words = $11,
+         terms = $12, line_items = $13, discount_pct = $14, vat_rate_pct = $15, delivery_terms = $16,
+         currency = $17, notes = $18, status = $19, show_signature = $20,
+         source_type = COALESCE($21, source_type), source_id = COALESCE($22, source_id),
+         subtotal = $23, discount_amount = $24, vat_amount = $25, total = $26,
+         updated_at = NOW()
+       WHERE id = $27
+       RETURNING *`,
+      [
+        requestedNo || '', d.company, d.contact_name, d.contact_phone || '', d.email, d.billing_address || '',
+        d.sales_person || '', d.client_ref || '', d.doc_type || 'quotation', d.bank_details || '',
+        d.amount_in_words || '', d.terms || '', JSON.stringify(d.line_items), d.discount_pct,
+        d.vat_rate_pct, d.delivery_terms, d.currency, d.notes, d.status, d.show_signature !== false,
+        d.source_type ?? null, d.source_id ?? null,
+        subtotal, discountAmount, vatAmount, total, d.invoice_id,
+      ]
+    );
+    if (!updated.rows[0]) {
+      res.status(404).json({ error: 'Invoice not found' });
+      return;
+    }
+    const row = updated.rows[0];
+    await syncSourceInvoiceLink(d.source_type ?? row.source_type, d.source_id ?? row.source_id, row.id, row.invoice_number, createdBy, createdByEmail);
+    res.json({ data: row });
+    return;
+  }
+
+  // Creating a brand-new quotation/invoice — never silently overwrite on invoice_number collision
+  let docNumber = d.invoice_number?.trim() || '';
+  if (!docNumber || d.auto_assign_number === true) {
+    docNumber = await allocateNextDocNumber(d.doc_type, d.template_mode);
+  } else {
+    const existing = await pool.query(
+      'SELECT id, invoice_number, created_by, created_by_email, status, company FROM invoices WHERE invoice_number = $1',
+      [docNumber]
+    );
+    if (existing.rows[0]) {
+      if (d.allow_auto_bump === false) {
+        res.status(409).json({
+          error: `Document number ${docNumber} already exists.`,
+          conflict: existing.rows[0],
+        });
+        return;
+      }
+      docNumber = await allocateNextDocNumber(d.doc_type, d.template_mode);
     }
   }
 
-  const createdBy = req.user?.id ?? null;
-  const result = await pool.query(
-    `INSERT INTO invoices
-       (invoice_number, company, contact_name, contact_phone, email, billing_address,
-        sales_person, client_ref, doc_type, bank_details, amount_in_words, terms,
-        line_items, discount_pct, vat_rate_pct, delivery_terms, currency, notes, status,
-        subtotal, discount_amount, vat_amount, total, created_by)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)
-     ON CONFLICT (invoice_number) DO UPDATE SET
-       company = EXCLUDED.company,
-       contact_name = EXCLUDED.contact_name,
-       contact_phone = EXCLUDED.contact_phone,
-       email = EXCLUDED.email,
-       billing_address = EXCLUDED.billing_address,
-       sales_person = EXCLUDED.sales_person,
-       client_ref = EXCLUDED.client_ref,
-       doc_type = EXCLUDED.doc_type,
-       bank_details = EXCLUDED.bank_details,
-       amount_in_words = EXCLUDED.amount_in_words,
-       terms = EXCLUDED.terms,
-       line_items = EXCLUDED.line_items,
-       discount_pct = EXCLUDED.discount_pct,
-       vat_rate_pct = EXCLUDED.vat_rate_pct,
-       delivery_terms = EXCLUDED.delivery_terms,
-       currency = EXCLUDED.currency,
-       notes = EXCLUDED.notes,
-       status = EXCLUDED.status,
-       subtotal = EXCLUDED.subtotal,
-       discount_amount = EXCLUDED.discount_amount,
-       vat_amount = EXCLUDED.vat_amount,
-       total = EXCLUDED.total,
-       updated_at = NOW()
-     RETURNING *`,
-    [
-      docNumber, d.company, d.contact_name, d.contact_phone || '', d.email, d.billing_address || '',
-      d.sales_person || '', d.client_ref || '', d.doc_type || 'quotation', d.bank_details || '',
-      d.amount_in_words || '', d.terms || '',
-      JSON.stringify(d.line_items), d.discount_pct, d.vat_rate_pct, d.delivery_terms,
-      d.currency, d.notes, d.status,
-      subtotal, discountAmount, vatAmount, total, createdBy,
-    ]
+  let insertedRow: any = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const result = await pool.query(
+        `INSERT INTO invoices
+           (invoice_number, company, contact_name, contact_phone, email, billing_address,
+            sales_person, client_ref, doc_type, bank_details, amount_in_words, terms,
+            line_items, discount_pct, vat_rate_pct, delivery_terms, currency, notes, status,
+            show_signature, source_type, source_id, created_by_email,
+            subtotal, discount_amount, vat_amount, total, created_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28)
+         RETURNING *`,
+        [
+          docNumber, d.company, d.contact_name, d.contact_phone || '', d.email, d.billing_address || '',
+          d.sales_person || '', d.client_ref || '', d.doc_type || 'quotation', d.bank_details || '',
+          d.amount_in_words || '', d.terms || '',
+          JSON.stringify(d.line_items), d.discount_pct, d.vat_rate_pct, d.delivery_terms,
+          d.currency, d.notes, d.status, d.show_signature !== false,
+          d.source_type ?? null, d.source_id ?? null, createdByEmail,
+          subtotal, discountAmount, vatAmount, total, createdBy,
+        ]
+      );
+      insertedRow = result.rows[0];
+      break;
+    } catch (err: any) {
+      if (err?.code === '23505' && d.allow_auto_bump !== false && attempt < 2) {
+        docNumber = await allocateNextDocNumber(d.doc_type, d.template_mode);
+        continue;
+      }
+      if (err?.code === '23505') {
+        res.status(409).json({ error: `Document number ${docNumber} already exists.` });
+        return;
+      }
+      throw err;
+    }
+  }
+
+  await syncSourceInvoiceLink(
+    d.source_type ?? insertedRow.source_type,
+    d.source_id ?? insertedRow.source_id,
+    insertedRow.id,
+    insertedRow.invoice_number,
+    createdBy,
+    createdByEmail
   );
 
-  res.status(201).json({ data: result.rows[0] });
+  res.status(201).json({ data: insertedRow });
 });
 
 // ── Admin: PUT /api/admin/invoices/:id ────────────────────
-router.put(['/:id', '/admin/:id'], validate(invoiceSchema), async (req: Request, res: Response) => {
+router.put(['/:id', '/admin/:id'], validate(invoiceSchema), async (req: AuthRequest, res: Response) => {
+  await ensureInvoicesSchema();
   const d = req.body as z.infer<typeof invoiceSchema>;
   const { subtotal, discountAmount, vatAmount, total } = calcTotals(
     d.line_items, d.discount_pct, d.vat_rate_pct
   );
 
+  const requestedNo = d.invoice_number?.trim();
+  if (requestedNo) {
+    const collision = await pool.query(
+      'SELECT id FROM invoices WHERE invoice_number = $1 AND id != $2',
+      [requestedNo, req.params.id]
+    );
+    if (collision.rows[0]) {
+      res.status(409).json({ error: `Document number ${requestedNo} already exists.` });
+      return;
+    }
+  }
+
   const result = await pool.query(
     `UPDATE invoices SET
-       company=$1, contact_name=$2, contact_phone=$3, email=$4, billing_address=$5,
-       sales_person=$6, client_ref=$7, doc_type=$8, bank_details=$9, amount_in_words=$10,
-       terms=$11, line_items=$12, discount_pct=$13, vat_rate_pct=$14, delivery_terms=$15,
-       currency=$16, notes=$17, status=$18,
-       subtotal=$19, discount_amount=$20, vat_amount=$21, total=$22,
+       invoice_number=COALESCE(NULLIF($1, ''), invoice_number),
+       company=$2, contact_name=$3, contact_phone=$4, email=$5, billing_address=$6,
+       sales_person=$7, client_ref=$8, doc_type=$9, bank_details=$10, amount_in_words=$11,
+       terms=$12, line_items=$13, discount_pct=$14, vat_rate_pct=$15, delivery_terms=$16,
+       currency=$17, notes=$18, status=$19, show_signature=$20,
+       source_type=COALESCE($21, source_type), source_id=COALESCE($22, source_id),
+       subtotal=$23, discount_amount=$24, vat_amount=$25, total=$26,
        updated_at=NOW()
-     WHERE id=$23 RETURNING *`,
+     WHERE id=$27 RETURNING *`,
     [
-      d.company, d.contact_name, d.contact_phone || '', d.email, d.billing_address || '',
+      requestedNo || '', d.company, d.contact_name, d.contact_phone || '', d.email, d.billing_address || '',
       d.sales_person || '', d.client_ref || '', d.doc_type || 'quotation', d.bank_details || '',
       d.amount_in_words || '', d.terms || '',
       JSON.stringify(d.line_items), d.discount_pct, d.vat_rate_pct, d.delivery_terms,
-      d.currency, d.notes, d.status,
+      d.currency, d.notes, d.status, d.show_signature !== false,
+      d.source_type ?? null, d.source_id ?? null,
       subtotal, discountAmount, vatAmount, total,
       req.params.id,
     ]
@@ -195,7 +448,9 @@ router.put(['/:id', '/admin/:id'], validate(invoiceSchema), async (req: Request,
     res.status(404).json({ error: 'Invoice not found' });
     return;
   }
-  res.json({ data: result.rows[0] });
+  const row = result.rows[0];
+  await syncSourceInvoiceLink(d.source_type ?? row.source_type, d.source_id ?? row.source_id, row.id, row.invoice_number, req.user?.id ?? null, req.user?.email ?? null);
+  res.json({ data: row });
 });
 
 // ── Admin: PUT /api/admin/invoices/:id/status ─────────────

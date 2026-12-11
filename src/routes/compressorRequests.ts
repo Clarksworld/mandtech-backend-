@@ -2,7 +2,13 @@ import { Router, Request, Response } from 'express';
 import { z } from 'zod';
 import { pool } from '../db';
 import { validate } from '../middleware/validate';
+import { AuthRequest } from '../middleware/auth';
 import { sendAdminCompressorAlert } from '../services/email';
+import {
+  ensureSourceClaimColumns,
+  handleClaimSourceRequest,
+  handleReleaseSourceClaim,
+} from '../services/quoteClaim';
 
 export const compressorRequestsRouter = Router();
 export const adminCompressorRequestsRouter = Router();
@@ -104,6 +110,7 @@ adminCompressorRequestsRouter.get('/stats', async (_req: Request, res: Response)
 
 // ── Admin: GET /api/admin/compressor-requests ─────────────────────────
 adminCompressorRequestsRouter.get('/', async (req: Request, res: Response) => {
+  await ensureSourceClaimColumns('compressor');
   const { status, compressor_type, brand, search, page = '1', limit = '20' } = req.query;
   const p = Math.max(1, parseInt(page as string, 10));
   const l = Math.min(100, Math.max(1, parseInt(limit as string, 10)));
@@ -191,6 +198,16 @@ adminCompressorRequestsRouter.patch('/:id/status', validate(updateStatusSchema),
     message: 'Compressor request status updated successfully',
     data: result.rows[0],
   });
+});
+
+// ── Admin: POST /api/admin/compressor-requests/:id/claim ───────────────
+adminCompressorRequestsRouter.post('/:id/claim', async (req: AuthRequest, res: Response) => {
+  await handleClaimSourceRequest(req, res, 'compressor', String(req.params.id));
+});
+
+// ── Admin: POST /api/admin/compressor-requests/:id/release ─────────────
+adminCompressorRequestsRouter.post('/:id/release', async (req: AuthRequest, res: Response) => {
+  await handleReleaseSourceClaim(req, res, 'compressor', String(req.params.id));
 });
 
 // ── Admin: DELETE /api/admin/compressor-requests/:id ───────────────────

@@ -1,4 +1,5 @@
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
+import { pool } from '../db';
 import { MANDTECH_LOGO_BASE64, DENAIR_LOGO_BASE64 } from './logoBase64';
 
 export interface InvoicePdfData {
@@ -35,6 +36,30 @@ export interface InvoicePdfData {
   amount_in_words?: string;
   terms?: string;
   notes?: string;
+  show_signature?: boolean;
+  signature_data_url?: string | null;
+  signer_name?: string;
+  signer_title?: string;
+}
+
+async function loadStoredSignature(): Promise<{
+  signature_data_url: string | null;
+  signer_name: string;
+  signer_title: string;
+}> {
+  try {
+    const res = await pool.query(
+      "SELECT value FROM system_settings WHERE key = 'authorised_signature'"
+    );
+    const val = res.rows[0]?.value || {};
+    return {
+      signature_data_url: typeof val.signature_data_url === 'string' && val.signature_data_url ? val.signature_data_url : null,
+      signer_name: typeof val.signer_name === 'string' ? val.signer_name : '',
+      signer_title: typeof val.signer_title === 'string' ? val.signer_title : '',
+    };
+  } catch {
+    return { signature_data_url: null, signer_name: '', signer_title: '' };
+  }
 }
 
 function fmtNaira(num: number): string {
@@ -535,25 +560,78 @@ export async function generateInvoicePdf(data: InvoicePdfData): Promise<Buffer> 
     color: cBlack,
   });
 
-  // Blue signature curve via SVG path matching the admin preview
-  try {
-    page.drawSvgPath('M 10 35 C 30 10, 45 40, 60 15 C 75 -5, 90 45, 105 25 C 120 10, 135 30, 150 15', {
-      x: margin + 25,
-      y: curY - 14,
-      borderColor: cBlueSig,
-      borderWidth: 1.8,
-      scale: 0.85,
-    });
-    page.drawSvgPath('M 25 38 C 50 42, 100 45, 145 36', {
-      x: margin + 25,
-      y: curY - 14,
-      borderColor: cBlueSig,
-      borderWidth: 1.3,
-      scale: 0.85,
-    });
-  } catch (e) {
-    // Fallback if SVG path fails
-    page.drawLine({ start: { x: margin + 25, y: curY - 25 }, end: { x: margin + 140, y: curY - 20 }, thickness: 1.5, color: cBlueSig });
+  if (data.show_signature !== false) {
+    const storedSig = data.signature_data_url !== undefined
+      ? {
+          signature_data_url: data.signature_data_url,
+          signer_name: data.signer_name || '',
+          signer_title: data.signer_title || '',
+        }
+      : await loadStoredSignature();
+
+    let drewCustomSig = false;
+    const rawSigUrl = storedSig.signature_data_url;
+    if (rawSigUrl) {
+      const match = /^data:image\/(png|jpeg|jpg);base64,([A-Za-z0-9+/=]+)$/i.exec(rawSigUrl);
+      if (match) {
+        try {
+          const sigBytes = Buffer.from(match[2], 'base64');
+          const sigImg = match[1].toLowerCase() === 'png'
+            ? await pdfDoc.embedPng(sigBytes)
+            : await pdfDoc.embedJpg(sigBytes);
+          const hasCaption = Boolean(storedSig.signer_name || storedSig.signer_title);
+          const maxSigW = 140;
+          const maxSigH = hasCaption ? 21 : 27;
+          const scale = Math.min(maxSigW / sigImg.width, maxSigH / sigImg.height, 1);
+          const drawW = sigImg.width * scale;
+          const drawH = sigImg.height * scale;
+          const drawY = hasCaption ? curY - 14 - drawH : curY - 15 - drawH;
+          page.drawImage(sigImg, {
+            x: margin + 12,
+            y: drawY,
+            width: drawW,
+            height: drawH,
+          });
+          drewCustomSig = true;
+        } catch (err) {
+          console.warn('Failed to embed custom signature image, using default SVG:', err);
+        }
+      }
+    }
+
+    if (!drewCustomSig) {
+      // Blue signature curve via SVG path matching the admin preview
+      try {
+        page.drawSvgPath('M 10 35 C 30 10, 45 40, 60 15 C 75 -5, 90 45, 105 25 C 120 10, 135 30, 150 15', {
+          x: margin + 25,
+          y: curY - 14,
+          borderColor: cBlueSig,
+          borderWidth: 1.8,
+          scale: 0.85,
+        });
+        page.drawSvgPath('M 25 38 C 50 42, 100 45, 145 36', {
+          x: margin + 25,
+          y: curY - 14,
+          borderColor: cBlueSig,
+          borderWidth: 1.3,
+          scale: 0.85,
+        });
+      } catch (e) {
+        // Fallback if SVG path fails
+        page.drawLine({ start: { x: margin + 25, y: curY - 25 }, end: { x: margin + 140, y: curY - 20 }, thickness: 1.5, color: cBlueSig });
+      }
+    }
+
+    const captionParts = [storedSig.signer_name, storedSig.signer_title].filter(Boolean);
+    if (captionParts.length > 0) {
+      page.drawText(captionParts.join(' — ').slice(0, 60), {
+        x: margin + 10,
+        y: totalsBlockBottom + 4,
+        size: 6.5,
+        font: fontBold,
+        color: cBlack,
+      });
+    }
   }
 
   // Right Totals Rows

@@ -2,7 +2,13 @@ import { Router, Request, Response } from 'express';
 import { z } from 'zod';
 import { pool } from '../db';
 import { validate } from '../middleware/validate';
+import { AuthRequest } from '../middleware/auth';
 import { sendAdminLubricantsAlert } from '../services/email';
+import {
+  ensureSourceClaimColumns,
+  handleClaimSourceRequest,
+  handleReleaseSourceClaim,
+} from '../services/quoteClaim';
 
 export const lubricantRequestsRouter = Router();
 export const adminLubricantRequestsRouter = Router();
@@ -98,6 +104,7 @@ adminLubricantRequestsRouter.get('/stats', async (_req: Request, res: Response) 
 
 // ── Admin: GET /api/admin/lubricant-requests ────────────────────────────────
 adminLubricantRequestsRouter.get('/', async (req: Request, res: Response) => {
+  await ensureSourceClaimColumns('lubricants');
   const { status, brand, search, page = '1', limit = '20' } = req.query;
   const p = Math.max(1, parseInt(page as string, 10));
   const l = Math.min(100, Math.max(1, parseInt(limit as string, 10)));
@@ -150,6 +157,16 @@ adminLubricantRequestsRouter.patch('/:id/status', validate(updateStatusSchema), 
   );
   if (!result.rows[0]) { res.status(404).json({ error: 'Lubricant request not found' }); return; }
   res.json({ message: 'Status updated successfully', data: result.rows[0] });
+});
+
+// ── Admin: POST /api/admin/lubricant-requests/:id/claim ──────────────────
+adminLubricantRequestsRouter.post('/:id/claim', async (req: AuthRequest, res: Response) => {
+  await handleClaimSourceRequest(req, res, 'lubricants', String(req.params.id));
+});
+
+// ── Admin: POST /api/admin/lubricant-requests/:id/release ────────────────
+adminLubricantRequestsRouter.post('/:id/release', async (req: AuthRequest, res: Response) => {
+  await handleReleaseSourceClaim(req, res, 'lubricants', String(req.params.id));
 });
 
 // ── Admin: DELETE /api/admin/lubricant-requests/:id ────────────────────────

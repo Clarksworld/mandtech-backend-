@@ -2,7 +2,13 @@ import { Router, Request, Response } from 'express';
 import { z } from 'zod';
 import { pool } from '../db';
 import { validate } from '../middleware/validate';
+import { AuthRequest } from '../middleware/auth';
 import { sendAdminLeasingAlert } from '../services/email';
+import {
+  ensureSourceClaimColumns,
+  handleClaimSourceRequest,
+  handleReleaseSourceClaim,
+} from '../services/quoteClaim';
 
 export const leasingRequestsRouter = Router();
 export const adminLeasingRequestsRouter = Router();
@@ -152,6 +158,7 @@ adminLeasingRequestsRouter.get('/stats', async (_req: Request, res: Response) =>
 
 // ── Admin: GET /api/admin/leasing-requests ──────────────────────────────────
 adminLeasingRequestsRouter.get('/', async (req: Request, res: Response) => {
+  await ensureSourceClaimColumns('leasing');
   const { status, brand, compressor_type, search, page = '1', limit = '20' } = req.query;
   const p = Math.max(1, parseInt(page as string, 10));
   const l = Math.min(100, Math.max(1, parseInt(limit as string, 10)));
@@ -208,6 +215,16 @@ adminLeasingRequestsRouter.patch('/:id/status', validate(updateStatusSchema), as
   );
   if (!result.rows[0]) { res.status(404).json({ error: 'Leasing request not found' }); return; }
   res.json({ message: 'Status updated successfully', data: result.rows[0] });
+});
+
+// ── Admin: POST /api/admin/leasing-requests/:id/claim ────────────────────
+adminLeasingRequestsRouter.post('/:id/claim', async (req: AuthRequest, res: Response) => {
+  await handleClaimSourceRequest(req, res, 'leasing', String(req.params.id));
+});
+
+// ── Admin: POST /api/admin/leasing-requests/:id/release ──────────────────
+adminLeasingRequestsRouter.post('/:id/release', async (req: AuthRequest, res: Response) => {
+  await handleReleaseSourceClaim(req, res, 'leasing', String(req.params.id));
 });
 
 // ── Admin: DELETE /api/admin/leasing-requests/:id ──────────────────────────

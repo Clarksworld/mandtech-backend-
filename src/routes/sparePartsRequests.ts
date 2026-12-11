@@ -2,7 +2,13 @@ import { Router, Request, Response } from 'express';
 import { z } from 'zod';
 import { pool } from '../db';
 import { validate } from '../middleware/validate';
+import { AuthRequest } from '../middleware/auth';
 import { sendAdminSparePartsAlert } from '../services/email';
+import {
+  ensureSourceClaimColumns,
+  handleClaimSourceRequest,
+  handleReleaseSourceClaim,
+} from '../services/quoteClaim';
 
 export const sparePartsRequestsRouter = Router();
 export const adminSparePartsRequestsRouter = Router();
@@ -33,6 +39,7 @@ function ensureSparePartsSchema(): Promise<void> {
         ALTER TABLE spare_parts_requests
           ADD COLUMN IF NOT EXISTS requires_servicing BOOLEAN NOT NULL DEFAULT FALSE
       `);
+      await ensureSourceClaimColumns('spare_parts');
     })().catch((err: Error) => {
       schemaReadyPromise = null;
       console.error('[spare_parts_requests] table bootstrap error:', err.message);
@@ -203,6 +210,18 @@ adminSparePartsRequestsRouter.patch('/:id/status', validate(updateStatusSchema),
   );
   if (!result.rows[0]) { res.status(404).json({ error: 'Request not found' }); return; }
   res.json({ message: 'Status updated', data: result.rows[0] });
+});
+
+// ── Admin: POST /api/admin/spare-parts-requests/:id/claim ─────────────────
+adminSparePartsRequestsRouter.post('/:id/claim', async (req: AuthRequest, res: Response) => {
+  await ensureSparePartsSchema();
+  await handleClaimSourceRequest(req, res, 'spare_parts', String(req.params.id));
+});
+
+// ── Admin: POST /api/admin/spare-parts-requests/:id/release ───────────────
+adminSparePartsRequestsRouter.post('/:id/release', async (req: AuthRequest, res: Response) => {
+  await ensureSparePartsSchema();
+  await handleReleaseSourceClaim(req, res, 'spare_parts', String(req.params.id));
 });
 
 // ── Admin: DELETE /api/admin/spare-parts-requests/:id ─────────────────────

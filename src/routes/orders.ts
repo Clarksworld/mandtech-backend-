@@ -2,7 +2,13 @@ import { Router, Request, Response } from 'express';
 import { z } from 'zod';
 import { pool } from '../db';
 import { validate } from '../middleware/validate';
+import { AuthRequest } from '../middleware/auth';
 import { sendOrderConfirmation, sendAdminOrderAlert, sendOrderStatusUpdate } from '../services/email';
+import {
+  ensureSourceClaimColumns,
+  handleClaimSourceRequest,
+  handleReleaseSourceClaim,
+} from '../services/quoteClaim';
 
 export const ordersRouter = Router();
 export const adminOrdersRouter = Router();
@@ -173,6 +179,7 @@ adminOrdersRouter.get('/stats', async (_req: Request, res: Response) => {
 
 // ── Admin: GET /api/admin/orders ──
 adminOrdersRouter.get('/', async (req: Request, res: Response) => {
+  await ensureSourceClaimColumns('order');
   const { status, search, page = '1', limit = '20' } = req.query;
   const p = Math.max(1, parseInt(page as string, 10));
   const l = Math.min(100, Math.max(1, parseInt(limit as string, 10)));
@@ -258,6 +265,16 @@ adminOrdersRouter.patch('/:id/status', validate(updateOrderStatusSchema), async 
       note: note || undefined,
     });
   }
+});
+
+// ── Admin: POST /api/admin/orders/:id/claim ──
+adminOrdersRouter.post('/:id/claim', async (req: AuthRequest, res: Response) => {
+  await handleClaimSourceRequest(req, res, 'order', String(req.params.id));
+});
+
+// ── Admin: POST /api/admin/orders/:id/release ──
+adminOrdersRouter.post('/:id/release', async (req: AuthRequest, res: Response) => {
+  await handleReleaseSourceClaim(req, res, 'order', String(req.params.id));
 });
 
 // ── Admin: DELETE /api/admin/orders/:id ──

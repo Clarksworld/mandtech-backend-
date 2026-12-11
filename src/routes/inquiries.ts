@@ -2,7 +2,13 @@ import { Router, Request, Response } from 'express';
 import { z } from 'zod';
 import { pool } from '../db';
 import { validate } from '../middleware/validate';
+import { AuthRequest } from '../middleware/auth';
 import { sendInquiryAck, sendAdminInquiryAlert } from '../services/email';
+import {
+  ensureSourceClaimColumns,
+  handleClaimSourceRequest,
+  handleReleaseSourceClaim,
+} from '../services/quoteClaim';
 
 export const inquiriesRouter = Router();
 export const adminInquiriesRouter = Router();
@@ -94,6 +100,7 @@ adminInquiriesRouter.get(['/stats', '/admin/stats'], async (_req: Request, res: 
 // ── Admin: GET /api/admin/inquiries ───────────────────────
 // Query params: status, equipment_class, search/q, page (default 1), limit (default 20)
 adminInquiriesRouter.get(['/', '/admin'], async (req: Request, res: Response) => {
+  await ensureSourceClaimColumns('enquiry');
   const { status, equipment_class, search, q, page = '1', limit = '20' } = req.query;
   const offset = (Number(page) - 1) * Number(limit);
 
@@ -206,6 +213,16 @@ adminInquiriesRouter.put(['/:id/assign', '/admin/:id/assign'], async (req: Reque
     message: user_id ? `Inquiry assigned to ${finalName || user_id}` : 'Inquiry unassigned',
     data: result.rows[0],
   });
+});
+
+// ── Admin: POST /api/admin/inquiries/:id/claim ─────────────
+adminInquiriesRouter.post(['/:id/claim', '/admin/:id/claim'], async (req: AuthRequest, res: Response) => {
+  await handleClaimSourceRequest(req, res, 'enquiry', String(req.params.id));
+});
+
+// ── Admin: POST /api/admin/inquiries/:id/release ───────────
+adminInquiriesRouter.post(['/:id/release', '/admin/:id/release'], async (req: AuthRequest, res: Response) => {
+  await handleReleaseSourceClaim(req, res, 'enquiry', String(req.params.id));
 });
 
 // ── Admin: DELETE /api/admin/inquiries/:id ───────────────

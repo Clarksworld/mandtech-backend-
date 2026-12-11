@@ -123,3 +123,82 @@ settingsRouter.post('/notifications/test', async (req: Request, res: Response) =
 });
 
 export default settingsRouter;
+
+// ── Authorised Signature Settings ─────────────────────────────────
+const updateSignatureSchema = z.object({
+  signature_data_url: z
+    .string()
+    .max(2_500_000, 'Signature image is too large (max ~1.8MB)')
+    .refine(
+      (val) =>
+        val === '' ||
+        /^data:image\/(png|jpeg|jpg);base64,[A-Za-z0-9+/=]+$/.test(val),
+      'Signature must be a PNG or JPEG data URL'
+    )
+    .nullable(),
+  signer_name:  z.string().max(120).optional().default(''),
+  signer_title: z.string().max(120).optional().default(''),
+});
+
+async function ensureSettingsTable(): Promise<void> {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS system_settings (
+      key         VARCHAR(100) PRIMARY KEY,
+      value       JSONB NOT NULL DEFAULT '{}'::jsonb,
+      updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `);
+}
+
+settingsRouter.get('/signature', async (_req: Request, res: Response) => {
+  try {
+    await ensureSettingsTable();
+    const result = await pool.query(
+      "SELECT value, updated_at FROM system_settings WHERE key = 'authorised_signature'"
+    );
+    const val = result.rows[0]?.value || {};
+    res.json({
+      data: {
+        signature_data_url: typeof val.signature_data_url === 'string' && val.signature_data_url ? val.signature_data_url : null,
+        signer_name: typeof val.signer_name === 'string' ? val.signer_name : '',
+        signer_title: typeof val.signer_title === 'string' ? val.signer_title : '',
+        updated_at: result.rows[0]?.updated_at || null,
+      },
+    });
+  } catch (err: any) {
+    console.error('Error fetching signature settings:', err);
+    res.status(500).json({ error: 'Failed to retrieve authorised signature' });
+  }
+});
+
+settingsRouter.put('/signature', validate(updateSignatureSchema), async (req: Request, res: Response) => {
+  const { signature_data_url, signer_name, signer_title } = req.body as z.infer<typeof updateSignatureSchema>;
+  try {
+    await ensureSettingsTable();
+    const cleanUrl = signature_data_url && signature_data_url.trim() ? signature_data_url.trim() : null;
+    const payload = {
+      signature_data_url: cleanUrl,
+      signer_name: (signer_name || '').trim(),
+      signer_title: (signer_title || '').trim(),
+    };
+    const result = await pool.query(
+      `INSERT INTO system_settings (key, value, updated_at)
+       VALUES ('authorised_signature', $1, NOW())
+       ON CONFLICT (key) DO UPDATE SET
+         value = EXCLUDED.value,
+         updated_at = NOW()
+       RETURNING value, updated_at`,
+      [JSON.stringify(payload)]
+    );
+    res.json({
+      message: cleanUrl ? 'Authorised signature saved successfully.' : 'Authorised signature cleared.',
+      data: {
+        ...payload,
+        updated_at: result.rows[0].updated_at,
+      },
+    });
+  } catch (err: any) {
+    console.error('Error updating signature settings:', err);
+    res.status(500).json({ error: 'Failed to save authorised signature' });
+  }
+});
