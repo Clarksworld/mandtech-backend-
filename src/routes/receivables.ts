@@ -316,13 +316,8 @@ async function buildReceivablesDataset(): Promise<ReceivableItem[]> {
   return items;
 }
 
-// ── Admin: GET /api/admin/receivables ─────────────────────
-receivablesRouter.get('/', async (req: Request, res: Response) => {
-  const filter = String(req.query.filter || 'all_debt').toLowerCase();
-  const search = String(req.query.search || '').trim().toLowerCase();
-
+export async function getCompletedDebtSummary() {
   const allItems = await buildReceivablesDataset();
-
   const debtItems = allItems.filter((i) => i.debt_category !== 'settled');
   const totalDebtNgn = +debtItems
     .filter((i) => i.debt_category === 'unpaid_invoice' || i.debt_category === 'quote_only')
@@ -339,7 +334,6 @@ receivablesRouter.get('/', async (req: Request, res: Response) => {
     .reduce((sum, i) => sum + i.estimated_value, 0)
     .toFixed(2);
 
-  // Aging buckets across active balance_due rows
   const aging = {
     current_0_30: 0,
     days_31_60: 0,
@@ -352,6 +346,37 @@ receivablesRouter.get('/', async (req: Request, res: Response) => {
     else if (ageBasis > 30) aging.days_31_60 += item.balance_due;
     else aging.current_0_30 += item.balance_due;
   }
+
+  return {
+    allItems,
+    debtItems,
+    overdueItems,
+    summary: {
+      total_debt: totalDebtNgn,
+      overdue_total: overdueTotal,
+      overdue_count: overdueItems.length,
+      unpaid_invoices_count: unpaidInvoicesCount,
+      quote_only_count: quoteOnlyCount,
+      partial_count: partialCount,
+      unbilled_count: unbilledCount,
+      unbilled_estimated_value: unbilledEstimatedValue,
+      total_open_debt_jobs: debtItems.length,
+      settled_count: allItems.filter((i) => i.debt_category === 'settled').length,
+      aging: {
+        current_0_30: +aging.current_0_30.toFixed(2),
+        days_31_60: +aging.days_31_60.toFixed(2),
+        days_60_plus: +aging.days_60_plus.toFixed(2),
+      },
+    },
+  };
+}
+
+// ── Admin: GET /api/admin/receivables ─────────────────────
+receivablesRouter.get('/', async (req: Request, res: Response) => {
+  const filter = String(req.query.filter || 'all_debt').toLowerCase();
+  const search = String(req.query.search || '').trim().toLowerCase();
+
+  const { allItems, debtItems, overdueItems, summary } = await getCompletedDebtSummary();
 
   let filtered = allItems;
   if (filter === 'all_debt') {
@@ -389,23 +414,7 @@ receivablesRouter.get('/', async (req: Request, res: Response) => {
   });
 
   res.json({
-    summary: {
-      total_debt: totalDebtNgn,
-      overdue_total: overdueTotal,
-      overdue_count: overdueItems.length,
-      unpaid_invoices_count: unpaidInvoicesCount,
-      quote_only_count: quoteOnlyCount,
-      partial_count: partialCount,
-      unbilled_count: unbilledCount,
-      unbilled_estimated_value: unbilledEstimatedValue,
-      total_open_debt_jobs: debtItems.length,
-      settled_count: allItems.filter((i) => i.debt_category === 'settled').length,
-      aging: {
-        current_0_30: +aging.current_0_30.toFixed(2),
-        days_31_60: +aging.days_31_60.toFixed(2),
-        days_60_plus: +aging.days_60_plus.toFixed(2),
-      },
-    },
+    summary,
     data: filtered,
   });
 });
