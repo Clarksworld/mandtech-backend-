@@ -44,7 +44,13 @@ export function ensureTicketsSchema(): Promise<void> {
           ADD COLUMN IF NOT EXISTS phone TEXT,
           ADD COLUMN IF NOT EXISTS site_address TEXT,
           ADD COLUMN IF NOT EXISTS quoted_invoice_number TEXT,
-          ADD COLUMN IF NOT EXISTS requires_parts BOOLEAN NOT NULL DEFAULT FALSE;
+          ADD COLUMN IF NOT EXISTS requires_parts BOOLEAN NOT NULL DEFAULT FALSE,
+          ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ;
+      `);
+      await pool.query(`
+        UPDATE service_tickets
+        SET completed_at = COALESCE(updated_at, created_at)
+        WHERE status = 'completed' AND completed_at IS NULL;
       `);
 
       await pool.query(`
@@ -292,7 +298,20 @@ adminTicketsRouter.get(['/', '/all', '/admin/all', '/admin'], async (req: Reques
       `SELECT st.*,
         (SELECT json_agg(sub ORDER BY sub.created_at ASC)
          FROM (SELECT time_label AS time, log_text AS text, created_at FROM ticket_logs WHERE ticket_id = st.id ORDER BY created_at ASC) sub
-        ) AS logs
+        ) AS logs,
+        (SELECT row_to_json(inv_sub)
+         FROM (
+           SELECT id, invoice_number, doc_type, status, total, amount_paid, balance_due, due_date, currency
+           FROM invoices i
+           WHERE i.status != 'cancelled'
+             AND (
+               (st.quoted_invoice_number IS NOT NULL AND i.invoice_number = st.quoted_invoice_number)
+               OR (st.source_type IS NOT NULL AND st.source_id IS NOT NULL AND i.source_type = st.source_type AND i.source_id = st.source_id)
+             )
+           ORDER BY (CASE WHEN i.doc_type = 'invoice' THEN 0 ELSE 1 END), i.updated_at DESC
+           LIMIT 1
+         ) inv_sub
+        ) AS invoice_summary
        FROM service_tickets st
        ${where}
        ORDER BY st.updated_at DESC, st.created_at DESC
@@ -480,6 +499,11 @@ adminTicketsRouter.put(['/:id', '/admin/:id'], async (req: Request, res: Respons
        service_type = COALESCE($4, service_type),
        site_address = COALESCE($5, site_address),
        quoted_invoice_number = COALESCE($6, quoted_invoice_number),
+       completed_at = CASE
+         WHEN $1 = 'completed' THEN COALESCE(completed_at, NOW())
+         WHEN $1 IS NOT NULL AND $1 != 'completed' THEN NULL
+         ELSE completed_at
+       END,
        updated_at = NOW()
      WHERE UPPER(id) = $7 RETURNING *`,
     [

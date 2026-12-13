@@ -9,6 +9,7 @@ import {
   handleClaimSourceRequest,
   handleReleaseSourceClaim,
 } from '../services/quoteClaim';
+import { ensureInvoicesSchema } from './invoices';
 
 export const ordersRouter = Router();
 export const adminOrdersRouter = Router();
@@ -179,7 +180,7 @@ adminOrdersRouter.get('/stats', async (_req: Request, res: Response) => {
 
 // ── Admin: GET /api/admin/orders ──
 adminOrdersRouter.get('/', async (req: Request, res: Response) => {
-  await ensureSourceClaimColumns('order');
+  await Promise.all([ensureSourceClaimColumns('order'), ensureInvoicesSchema()]);
   const { status, search, page = '1', limit = '20' } = req.query;
   const p = Math.max(1, parseInt(page as string, 10));
   const l = Math.min(100, Math.max(1, parseInt(limit as string, 10)));
@@ -203,7 +204,25 @@ adminOrdersRouter.get('/', async (req: Request, res: Response) => {
 
   const [countRes, dataRes] = await Promise.all([
     pool.query(`SELECT COUNT(*) FROM orders ${where}`, params),
-    pool.query(`SELECT * FROM orders ${where} ORDER BY created_at DESC LIMIT ${l} OFFSET ${offset}`, params),
+    pool.query(
+      `SELECT o.*,
+         (SELECT row_to_json(inv_sub)
+          FROM (
+            SELECT id, invoice_number, doc_type, status, total, amount_paid, balance_due, due_date, currency
+            FROM invoices i
+            WHERE i.status != 'cancelled'
+              AND (
+                (o.quoted_invoice_id IS NOT NULL AND i.id::text = o.quoted_invoice_id)
+                OR (o.quoted_invoice_number IS NOT NULL AND i.invoice_number = o.quoted_invoice_number)
+                OR (i.source_type = 'order' AND UPPER(i.source_id) = UPPER(o.id))
+              )
+            ORDER BY (CASE WHEN i.doc_type = 'invoice' THEN 0 ELSE 1 END), i.updated_at DESC
+            LIMIT 1
+          ) inv_sub
+         ) AS invoice_summary
+       FROM orders o ${where} ORDER BY o.created_at DESC LIMIT ${l} OFFSET ${offset}`,
+      params
+    ),
   ]);
 
   const total = Number(countRes.rows[0].count);

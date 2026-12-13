@@ -724,3 +724,94 @@ export async function sendQuotationInvoiceEmail(
   );
 }
 
+/* ── 7. Payment Reminder / Outstanding Debt Notice ─────────── */
+export async function sendPaymentReminderEmail(
+  invoice: InvoicePdfData & {
+    amount_paid?: number;
+    balance_due?: number;
+    due_date?: string | null;
+    payment_terms?: string | null;
+  },
+  publicPdfUrl?: string,
+  customNote?: string
+): Promise<void> {
+  const docRef = invoice.invoice_number;
+  const total = Number(invoice.total || 0);
+  const paid = Number(invoice.amount_paid || 0);
+  const balance = invoice.balance_due !== undefined ? Number(invoice.balance_due) : Math.max(total - paid, 0);
+  const dueDateStr = invoice.due_date
+    ? new Date(invoice.due_date).toLocaleDateString('en-NG', { year: 'numeric', month: 'short', day: 'numeric' })
+    : null;
+
+  const pdfBuffer = await generateInvoicePdf(invoice);
+
+  const formatNaira = (num: number) =>
+    Number(num || 0).toLocaleString('en-NG', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+  const html = layout(`
+    <div style="background-color: #fff7ed; border: 1px solid #fed7aa; border-radius: 8px; padding: 18px 22px; margin-bottom: 22px;">
+      <span style="font-size: 11px; font-weight: 800; color: #c2410c; text-transform: uppercase; letter-spacing: 0.6px;">ACCOUNTS RECEIVABLE REMINDER</span>
+      <h2 style="font-size: 18px; font-weight: 900; color: #0f172a; margin: 4px 0 0;">Outstanding Balance Notice — ${docRef}</h2>
+      <p style="margin: 10px 0 0; font-size: 13.5px; color: #334155; line-height: 1.5;">
+        Dear <strong>${invoice.company}</strong> (Attn: ${invoice.contact_name || 'Accounts Payable'}),<br/>
+        This is a friendly reminder regarding the outstanding balance on completed work covered by Invoice / Ref <strong>${docRef}</strong>.
+      </p>
+      ${customNote ? `<p style="margin: 10px 0 0; padding: 10px 12px; background: #ffffff; border-left: 3px solid #ea580c; font-size: 13px; color: #1e293b;">${customNote}</p>` : ''}
+    </div>
+
+    <table style="width: 100%; border-collapse: collapse; margin-bottom: 22px; border: 1px solid #e2e8f0;">
+      <tr>
+        <td style="padding: 10px 14px; border-bottom: 1px solid #e2e8f0; font-size: 13px; color: #475569;">Invoice Total</td>
+        <td style="padding: 10px 14px; border-bottom: 1px solid #e2e8f0; font-size: 13px; font-weight: 700; text-align: right; font-family: monospace;">=N= ${formatNaira(total)}</td>
+      </tr>
+      <tr>
+        <td style="padding: 10px 14px; border-bottom: 1px solid #e2e8f0; font-size: 13px; color: #475569;">Amount Paid to Date</td>
+        <td style="padding: 10px 14px; border-bottom: 1px solid #e2e8f0; font-size: 13px; font-weight: 700; text-align: right; color: #15803d; font-family: monospace;">=N= ${formatNaira(paid)}</td>
+      </tr>
+      <tr style="background-color: #fef2f2;">
+        <td style="padding: 12px 14px; font-size: 14px; font-weight: 900; color: #991b1b;">Outstanding Balance Due</td>
+        <td style="padding: 12px 14px; font-size: 16px; font-weight: 900; text-align: right; color: #b91c1c; font-family: monospace;">=N= ${formatNaira(balance)}</td>
+      </tr>
+      ${dueDateStr ? `
+      <tr>
+        <td style="padding: 10px 14px; border-top: 1px solid #e2e8f0; font-size: 13px; color: #475569;">Payment Due Date</td>
+        <td style="padding: 10px 14px; border-top: 1px solid #e2e8f0; font-size: 13px; font-weight: 700; text-align: right; color: #c2410c;">${dueDateStr}</td>
+      </tr>` : ''}
+    </table>
+
+    <div style="background-color: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 16px 20px; margin-bottom: 22px;">
+      <h4 style="font-size: 12px; font-weight: 800; color: #0f172a; margin: 0 0 8px; text-transform: uppercase; letter-spacing: 0.5px;">Remittance Account Details:</h4>
+      <div style="font-size: 13px; color: #334155; line-height: 1.6;">
+        <strong>Bank Name:</strong> Sterling Bank Plc<br/>
+        <strong>Account Name:</strong> MANDTECH SERVICES LIMITED<br/>
+        <strong>Account Number:</strong> <span style="font-size: 14px; font-weight: 900; color: #15803d;">01433839162</span> (NGN Current)<br/>
+        <strong>Reference:</strong> ${docRef}
+      </div>
+    </div>
+
+    ${publicPdfUrl ? `
+      <div style="text-align: center; margin: 24px 0;">
+        <a href="${publicPdfUrl}" style="background-color: #0f172a; color: #ffffff; padding: 12px 24px; border-radius: 6px; font-size: 13px; font-weight: 800; text-decoration: none; display: inline-block;">
+          View / Download Invoice PDF
+        </a>
+      </div>
+    ` : ''}
+
+    <p style="font-size: 12.5px; color: #475569;">Please share your remittance advice / payment receipt upon transfer so we can update your account ledger promptly.</p>
+  `);
+
+  await sendEmailWithAttachment(
+    invoice.email,
+    `Payment Reminder: Outstanding Balance =N= ${formatNaira(balance)} — Ref ${docRef} | Mandtech Services`,
+    html,
+    [
+      {
+        filename: `Mandtech-${docRef}.pdf`,
+        content: pdfBuffer,
+        contentType: 'application/pdf',
+      },
+    ]
+  );
+}
+
+
