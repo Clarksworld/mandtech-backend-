@@ -16,7 +16,7 @@
 import nodemailer, { Transporter } from 'nodemailer';
 import { Resend } from 'resend';
 import { pool } from '../db';
-import { generateInvoicePdf, InvoicePdfData } from './pdf';
+import { generateInvoicePdf, InvoicePdfData, generateWaybillPdf, WaybillPdfData } from './pdf';
 
 export interface EmailAttachment {
   filename: string;
@@ -724,6 +724,81 @@ export async function sendQuotationInvoiceEmail(
   );
 }
 
+/* ── 8. Official Waybill Dispatch Email (Print / Email Only) ── */
+export async function sendWaybillEmail(waybill: WaybillPdfData): Promise<void> {
+  if (!waybill.email) {
+    throw new Error('Customer email address is required to send waybill');
+  }
+  const pdfBuffer = await generateWaybillPdf(waybill);
+  const totalDelivered =
+    waybill.total_qty_delivered !== undefined
+      ? Number(waybill.total_qty_delivered)
+      : (waybill.items || []).reduce((s, it) => s + Number(it.qty_supplied ?? 0), 0);
+
+  const itemRows = (waybill.items || []).map((item, idx) => `
+    <tr>
+      <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; font-size: 12.5px; color: #475569;">${idx + 1}</td>
+      <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; font-size: 12.5px; font-weight: 700; color: #0f172a;">${item.part_number || '—'}</td>
+      <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; font-size: 12.5px; color: #334155;">${item.description}</td>
+      <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; font-size: 12.5px; text-align: center; color: #475569;">${item.qty_needed}</td>
+      <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; font-size: 12.5px; text-align: center; font-weight: 700; color: #15803d;">${item.qty_supplied}</td>
+      <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; font-size: 12.5px; text-align: center; color: #334155;">${item.remarks || 'SUPPLIED'}</td>
+    </tr>
+  `).join('');
+
+  const html = layout(`
+    <div style="background-color: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 8px; padding: 18px 22px; margin-bottom: 20px;">
+      <span style="font-size: 11px; font-weight: 800; color: #15803d; text-transform: uppercase; letter-spacing: 0.6px;">MANDTECH DISPATCH &amp; DELIVERY NOTE</span>
+      <h2 style="font-size: 18px; font-weight: 900; color: #0f172a; margin: 4px 0 0;">Official Waybill — ${waybill.waybill_number}</h2>
+      ${waybill.your_ref ? `<div style="font-size: 12.5px; font-weight: 700; color: #334155; font-family: monospace; margin-top: 4px;">REF: ${waybill.your_ref}</div>` : ''}
+      <p style="margin: 10px 0 0; font-size: 13.5px; color: #334155; line-height: 1.5;">
+        Dear <strong>${waybill.company}</strong> (Attn: ${waybill.contact_name || 'Receiving Desk'}),<br/>
+        Please find attached our official Waybill <strong>${waybill.waybill_number}</strong> for the items listed below.
+      </p>
+    </div>
+
+    ${waybill.subject_line ? `<div style="font-size: 12.5px; font-weight: 800; color: #0f172a; text-transform: uppercase; margin-bottom: 8px;">${waybill.subject_line}</div>` : ''}
+
+    <table style="width: 100%; border-collapse: collapse; margin-bottom: 18px; border: 1px solid #e2e8f0;">
+      <thead>
+        <tr style="background-color: #0f172a; color: #ffffff;">
+          <th style="padding: 8px 10px; text-align: left; font-size: 11px;">S/N</th>
+          <th style="padding: 8px 10px; text-align: left; font-size: 11px;">PRODUCT NO.</th>
+          <th style="padding: 8px 10px; text-align: left; font-size: 11px;">DESCRIPTION</th>
+          <th style="padding: 8px 10px; text-align: center; font-size: 11px;">QTY NEEDED</th>
+          <th style="padding: 8px 10px; text-align: center; font-size: 11px;">QTY SUPPLIED</th>
+          <th style="padding: 8px 10px; text-align: center; font-size: 11px;">REMARKS</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${itemRows}
+      </tbody>
+    </table>
+
+    <div style="background-color: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; padding: 14px 18px; margin-bottom: 18px; font-size: 13px; color: #0f172a; font-weight: 800;">
+      A total of ${totalDelivered} Items has been delivered / dispatched.
+    </div>
+
+    <div style="background-color: #fef9c3; border: 1px solid #facc15; border-radius: 6px; padding: 10px 14px; font-size: 11.5px; font-weight: 700; color: #713f12;">
+      ${waybill.terms || 'T & C: Return of goods is only with 15% deduction, items being unused and undamaged. Only the original invoice/receipt is recognized.'}
+    </div>
+  `);
+
+  await sendEmailWithAttachment(
+    waybill.email,
+    `Official Waybill — ${waybill.waybill_number}${waybill.your_ref ? ` (${waybill.your_ref})` : ''} | Mandtech Services Limited`,
+    html,
+    [
+      {
+        filename: `Mandtech-Waybill-${waybill.waybill_number}.pdf`,
+        content: pdfBuffer,
+        contentType: 'application/pdf',
+      },
+    ]
+  );
+}
+
+
 /* ── 7. Payment Reminder / Outstanding Debt Notice ─────────── */
 export async function sendPaymentReminderEmail(
   invoice: InvoicePdfData & {
@@ -813,5 +888,6 @@ export async function sendPaymentReminderEmail(
     ]
   );
 }
+
 
 

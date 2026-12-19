@@ -5,6 +5,7 @@ import { validate } from '../middleware/validate';
 import { AuthRequest } from '../middleware/auth';
 import { generateInvoicePdf } from '../services/pdf';
 import { sendQuotationInvoiceEmail, sendPaymentReminderEmail } from '../services/email';
+import { peekNextDailyDocNumber, allocateNextDailyDocNumber } from '../services/docNumber';
 
 const router = Router();
 
@@ -88,73 +89,16 @@ export function ensureInvoicesSchema(): Promise<void> {
 
 ensureInvoicesSchema().catch(() => {});
 
-function getDocPrefix(docType: string = 'quotation', templateMode?: string): string {
-  const year = new Date().getFullYear();
-  if (templateMode === 'leasing') return `ELC-${year}`;
-  if (docType === 'quotation') return `QT-${year}`;
-  return `MI-${year}`;
-}
-
-async function getMaxExistingSeq(prefix: string): Promise<number> {
-  const res = await pool.query(
-    `SELECT invoice_number FROM invoices WHERE invoice_number LIKE $1`,
-    [`${prefix}-%`]
-  );
-  let maxSeq = 0;
-  for (const row of res.rows) {
-    const numStr: string = row.invoice_number || '';
-    const suffix = numStr.slice(prefix.length + 1);
-    if (/^\d+$/.test(suffix)) {
-      const val = parseInt(suffix, 10);
-      if (val > maxSeq) maxSeq = val;
-    }
-  }
-  return maxSeq;
-}
-
 /** Preview next sequential document number without incrementing counter */
 async function peekNextDocNumber(docType: string = 'quotation', templateMode?: string): Promise<{ invoice_number: string; prefix: string }> {
   await ensureInvoicesSchema();
-  const prefix = getDocPrefix(docType, templateMode);
-  const [counterRes, maxExisting] = await Promise.all([
-    pool.query('SELECT last_seq FROM document_counters WHERE prefix = $1', [prefix]),
-    getMaxExistingSeq(prefix),
-  ]);
-  const counterSeq = counterRes.rows[0]?.last_seq ? Number(counterRes.rows[0].last_seq) : 0;
-  const nextSeq = Math.max(counterSeq, maxExisting) + 1;
-  return {
-    prefix,
-    invoice_number: `${prefix}-${String(nextSeq).padStart(4, '0')}`,
-  };
+  return peekNextDailyDocNumber(docType, templateMode);
 }
 
 /** Atomically allocate next unique sequential document number */
 async function allocateNextDocNumber(docType: string = 'quotation', templateMode?: string): Promise<string> {
   await ensureInvoicesSchema();
-  const prefix = getDocPrefix(docType, templateMode);
-  const maxExisting = await getMaxExistingSeq(prefix);
-
-  for (let attempt = 0; attempt < 10; attempt++) {
-    const seed = maxExisting + 1 + attempt;
-    const seqRes = await pool.query(
-      `INSERT INTO document_counters (prefix, last_seq)
-       VALUES ($1, $2)
-       ON CONFLICT (prefix) DO UPDATE
-         SET last_seq = GREATEST(document_counters.last_seq, $3) + 1
-       RETURNING last_seq`,
-      [prefix, seed, maxExisting]
-    );
-    const seq = Number(seqRes.rows[0].last_seq);
-    const candidate = `${prefix}-${String(seq).padStart(4, '0')}`;
-    const collision = await pool.query(
-      'SELECT id FROM invoices WHERE invoice_number = $1',
-      [candidate]
-    );
-    if (!collision.rows[0]) {
-      return candidate;
-    }
-  }
-  return `${prefix}-${Date.now().toString().slice(-6)}`;
+  return allocateNextDailyDocNumber(docType, templateMode);
 }
 
 const lineItemSchema = z.object({
