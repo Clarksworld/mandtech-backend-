@@ -474,12 +474,21 @@ export async function sendAdminLubricantsAlert(req: {
   brand: string;
   fluid_type: string;
   volume: string;
+  quantity?: number;
+  items?: Array<{ fluid_type: string; volume: string; quantity: number }>;
   hub: string;
   company_name: string;
   email: string;
   phone: string;
   notes?: string | null;
 }): Promise<void> {
+  const itemsSummaryHtml =
+    Array.isArray(req.items) && req.items.length > 0
+      ? req.items
+          .map((it) => `<div><strong>${it.quantity}×</strong> ${it.fluid_type} (${it.volume})</div>`)
+          .join('')
+      : `<strong>${req.quantity || 1}×</strong> ${req.volume}`;
+
   const html = layout(`
     <p class="greeting" style="color:#0d9488;">🛢️ New Lubricants &amp; Special Fluids Inquiry</p>
     <p>A new OEM fluid procurement request has been submitted.</p>
@@ -488,7 +497,8 @@ export async function sendAdminLubricantsAlert(req: {
       <div class="info-row"><span class="info-label">Reference ID</span><span class="info-value" style="font-family:monospace;font-size:14px;color:#0d9488;">LUB-${req.id.slice(0, 8).toUpperCase()}</span></div>
       <div class="info-row"><span class="info-label">Company</span><span class="info-value"><strong>${req.company_name}</strong></span></div>
       <div class="info-row"><span class="info-label">Fluid Type</span><span class="info-value"><strong>${req.fluid_type}</strong> (${req.brand})</span></div>
-      <div class="info-row"><span class="info-label">Volume / Units</span><span class="info-value">${req.volume}</span></div>
+      <div class="info-row"><span class="info-label">Packaging &amp; Quantity</span><span class="info-value">${itemsSummaryHtml}</span></div>
+      <div class="info-row"><span class="info-label">Total Units</span><span class="info-value"><strong>${req.quantity || 1} unit(s)</strong></span></div>
       <div class="info-row"><span class="info-label">Fulfillment Hub</span><span class="info-value">${req.hub}</span></div>
       <div class="info-row"><span class="info-label">Contact Email</span><span class="info-value"><a href="mailto:${req.email}">${req.email}</a></span></div>
       <div class="info-row"><span class="info-label">Telephone</span><span class="info-value"><a href="tel:${req.phone}">${req.phone}</a></span></div>

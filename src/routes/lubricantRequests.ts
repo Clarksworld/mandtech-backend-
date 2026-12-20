@@ -13,11 +13,39 @@ import {
 export const lubricantRequestsRouter = Router();
 export const adminLubricantRequestsRouter = Router();
 
+let lubricantSchemaReady: Promise<void> | null = null;
+function ensureLubricantItemsSchema(): Promise<void> {
+  if (!lubricantSchemaReady) {
+    lubricantSchemaReady = (async () => {
+      await pool.query(`
+        ALTER TABLE lubricant_requests
+          ADD COLUMN IF NOT EXISTS quantity INTEGER NOT NULL DEFAULT 1,
+          ADD COLUMN IF NOT EXISTS items JSONB NOT NULL DEFAULT '[]';
+      `);
+    })().catch((err: Error) => {
+      lubricantSchemaReady = null;
+      console.error('[lubricantRequests] schema error:', err.message);
+      throw err;
+    });
+  }
+  return lubricantSchemaReady;
+}
+
+ensureLubricantItemsSchema().catch(() => {});
+
+const lubricantItemSchema = z.object({
+  fluid_type: z.string().min(1),
+  volume:     z.string().min(1),
+  quantity:   z.number().int().min(1),
+});
+
 // ── Zod Schemas ──────────────────────────────────────────────────────────────
 const createLubricantRequestSchema = z.object({
   brand:        z.string().min(1, 'Brand is required'),
   fluid_type:   z.string().min(1, 'Fluid specification is required'),
   volume:       z.string().min(1, 'Packaging volume is required'),
+  quantity:     z.number().int().min(1).optional().default(1),
+  items:        z.array(lubricantItemSchema).optional().default([]),
   hub:          z.string().min(1, 'Delivery hub is required'),
   company_name: z.string().min(1, 'Company name is required'),
   email:        z.string().email('Valid email address is required'),
@@ -32,12 +60,19 @@ const updateStatusSchema = z.object({
 
 // ── Public: POST /api/lubricant-requests ────────────────────────────────────
 lubricantRequestsRouter.post('/', validate(createLubricantRequestSchema), async (req: Request, res: Response) => {
+  await ensureLubricantItemsSchema();
   const d = req.body as z.infer<typeof createLubricantRequestSchema>;
+  const normalizedItems =
+    d.items && d.items.length > 0
+      ? d.items
+      : [{ fluid_type: d.fluid_type, volume: d.volume, quantity: d.quantity || 1 }];
+  const totalQty = normalizedItems.reduce((sum, it) => sum + Number(it.quantity || 1), 0);
+
   const result = await pool.query(
-    `INSERT INTO lubricant_requests (brand, fluid_type, volume, hub, company_name, email, phone, notes)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-     RETURNING id, brand, fluid_type, volume, hub, company_name, email, phone, status, notes, created_at, updated_at`,
-    [d.brand, d.fluid_type, d.volume, d.hub, d.company_name, d.email, d.phone, d.notes || null]
+    `INSERT INTO lubricant_requests (brand, fluid_type, volume, quantity, items, hub, company_name, email, phone, notes)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+     RETURNING id, brand, fluid_type, volume, quantity, items, hub, company_name, email, phone, status, notes, created_at, updated_at`,
+    [d.brand, d.fluid_type, d.volume, totalQty, JSON.stringify(normalizedItems), d.hub, d.company_name, d.email, d.phone, d.notes || null]
   );
   res.status(201).json({
     message: 'Lubricant quotation request submitted successfully. A Mandtech lubricants specialist will contact you within 24 hours.',
@@ -51,6 +86,8 @@ lubricantRequestsRouter.post('/', validate(createLubricantRequestSchema), async 
     brand: row.brand,
     fluid_type: row.fluid_type,
     volume: row.volume,
+    quantity: row.quantity,
+    items: row.items,
     hub: row.hub,
     company_name: row.company_name,
     email: row.email,
@@ -104,7 +141,7 @@ adminLubricantRequestsRouter.get('/stats', async (_req: Request, res: Response) 
 
 // ── Admin: GET /api/admin/lubricant-requests ────────────────────────────────
 adminLubricantRequestsRouter.get('/', async (req: Request, res: Response) => {
-  await ensureSourceClaimColumns('lubricants');
+  await Promise.all([ensureLubricantItemsSchema(), ensureSourceClaimColumns('lubricants')]);
   const { status, brand, search, page = '1', limit = '20' } = req.query;
   const p = Math.max(1, parseInt(page as string, 10));
   const l = Math.min(100, Math.max(1, parseInt(limit as string, 10)));
