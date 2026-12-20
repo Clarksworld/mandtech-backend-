@@ -107,6 +107,7 @@ const lineItemSchema = z.object({
   product_name: z.string().optional().default(''),
   description:  z.string().optional().default(''),
   qty:          z.number().min(1),
+  uom:          z.string().optional().default(''),
   unit_price:   z.number().min(0),
   total:        z.number().optional(),
 });

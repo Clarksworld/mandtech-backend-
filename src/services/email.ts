@@ -655,7 +655,7 @@ export async function sendQuotationInvoiceEmail(
       <td style="padding: 10px 12px; border-bottom: 1px solid #e2e8f0; font-size: 13px; color: #475569;">${idx + 1}</td>
       <td style="padding: 10px 12px; border-bottom: 1px solid #e2e8f0; font-size: 13px; font-weight: 700; color: #0f172a;">${item.part_number || 'OEM'}</td>
       <td style="padding: 10px 12px; border-bottom: 1px solid #e2e8f0; font-size: 13px; color: #334155;">${item.product_name || item.description || 'Equipment Requisition'}</td>
-      <td style="padding: 10px 12px; border-bottom: 1px solid #e2e8f0; font-size: 13px; text-align: center; color: #475569;">${item.qty}</td>
+      <td style="padding: 10px 12px; border-bottom: 1px solid #e2e8f0; font-size: 13px; text-align: center; color: #475569;">${item.qty}${item.uom ? ` ${item.uom}` : ''}</td>
       <td style="padding: 10px 12px; border-bottom: 1px solid #e2e8f0; font-size: 13px; text-align: right; color: #475569;">=N= ${formatNaira(item.unit_price)}</td>
       <td style="padding: 10px 12px; border-bottom: 1px solid #e2e8f0; font-size: 13px; text-align: right; font-weight: 700; color: #0f172a;">=N= ${formatNaira(item.total !== undefined ? item.total : item.qty * item.unit_price)}</td>
     </tr>
@@ -750,8 +750,8 @@ export async function sendWaybillEmail(waybill: WaybillPdfData): Promise<void> {
       <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; font-size: 12.5px; color: #475569;">${idx + 1}</td>
       <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; font-size: 12.5px; font-weight: 700; color: #0f172a;">${item.part_number || '—'}</td>
       <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; font-size: 12.5px; color: #334155;">${item.description}</td>
-      <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; font-size: 12.5px; text-align: center; color: #475569;">${item.qty_needed}</td>
-      <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; font-size: 12.5px; text-align: center; font-weight: 700; color: #15803d;">${item.qty_supplied}</td>
+      <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; font-size: 12.5px; text-align: center; color: #475569;">${item.qty_needed}${item.uom ? ` ${item.uom}` : ''}</td>
+      <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; font-size: 12.5px; text-align: center; font-weight: 700; color: #15803d;">${item.qty_supplied}${item.uom ? ` ${item.uom}` : ''}</td>
       <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; font-size: 12.5px; text-align: center; color: #334155;">${item.remarks || 'SUPPLIED'}</td>
     </tr>
   `).join('');

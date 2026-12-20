@@ -67,6 +67,7 @@ const waybillItemSchema = z.object({
   description:  z.string().min(1),
   qty_needed:   z.number().min(0),
   qty_supplied: z.number().min(0),
+  uom:          z.string().optional().default(''),
   remarks:      z.string().optional().default('SUPPLIED'),
 });
 

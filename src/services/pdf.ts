@@ -20,6 +20,7 @@ export interface InvoicePdfData {
     product_name?: string;
     description?: string;
     qty: number;
+    uom?: string;
     unit_price: number;
     total?: number;
     cfm?: number;
@@ -48,6 +49,7 @@ export interface WaybillItemData {
   description: string;
   qty_needed: number;
   qty_supplied: number;
+  uom?: string;
   remarks?: string;
 }
 
@@ -457,9 +459,9 @@ export async function generateInvoicePdf(data: InvoicePdfData): Promise<Buffer> 
   curY -= scopeH;
 
   // ── 6. LINE ITEMS TABLE ──
-  const colWProduct = 75;
-  const colWDesc = 230;
-  const colWQty = 35;
+  const colWProduct = 72;
+  const colWDesc = 216;
+  const colWQty = 52;
   const colWUnit = 95;
   const colWAmount = contentWidth - (colWProduct + colWDesc + colWQty + colWUnit);
 
@@ -545,10 +547,11 @@ export async function generateInvoicePdf(data: InvoicePdfData): Promise<Buffer> 
     const desc = (it.description || it.product_name || 'UNDEFINED').toUpperCase().slice(0, 48);
     page.drawText(desc, { x: margin + colWProduct + 5, y: rBottom + 4.5, size: 7, font: fontBold, color: cBlack });
 
-    // Qty
-    const qStr = String(it.qty || 1);
-    const qW = fontRegular.widthOfTextAtSize(qStr, 7);
-    page.drawText(qStr, { x: margin + colWProduct + colWDesc + (colWQty - qW) / 2, y: rBottom + 4.5, size: 7, font: fontRegular, color: cBlack });
+    // Qty (+ optional UoM)
+    const uomLabel = (it as any).uom ? ` ${String((it as any).uom).trim()}` : '';
+    const qStr = `${it.qty || 1}${uomLabel}`.slice(0, 12);
+    const qW = fontRegular.widthOfTextAtSize(qStr, 6.8);
+    page.drawText(qStr, { x: margin + colWProduct + colWDesc + (colWQty - qW) / 2, y: rBottom + 4.5, size: 6.8, font: fontRegular, color: cBlack });
 
     // Unit Price
     const uStr = fmtNaira(it.unit_price);
@@ -1133,11 +1136,11 @@ export async function generateWaybillPdf(data: WaybillPdfData): Promise<Buffer> 
     let curY = startTableY;
 
     // 5-Column Waybill Table Header: Product No. | Description | Qty Needed | Qty Supplied | Remarks
-    const colWPart = 72;
-    const colWDesc = contentWidth - 72 - 58 - 64 - 84;
-    const colWNeeded = 58;
-    const colWSupplied = 64;
-    const colWRemarks = 84;
+    const colWPart = 70;
+    const colWNeeded = 64;
+    const colWSupplied = 68;
+    const colWRemarks = 82;
+    const colWDesc = contentWidth - colWPart - colWNeeded - colWSupplied - colWRemarks;
 
     const tblHeadH = 22;
     page.drawRectangle({
@@ -1230,20 +1233,21 @@ export async function generateWaybillPdf(data: WaybillPdfData): Promise<Buffer> 
       });
 
       const partNo = String(item.part_number || '').slice(0, 13);
-      const desc = String(item.description || '').toUpperCase().slice(0, 52);
-      const neededStr = String(item.qty_needed ?? 0);
-      const suppliedStr = String(item.qty_supplied ?? 0);
+      const desc = String(item.description || '').toUpperCase().slice(0, 48);
+      const uomSuffix = item.uom ? ` ${String(item.uom).trim()}` : '';
+      const neededStr = `${item.qty_needed ?? 0}${uomSuffix}`.slice(0, 14);
+      const suppliedStr = `${item.qty_supplied ?? 0}${uomSuffix}`.slice(0, 14);
       const remarksStr = String(item.remarks || 'SUPPLIED').toUpperCase().slice(0, 16);
 
       const pw = fontRegular.widthOfTextAtSize(partNo, 7.2);
       page.drawText(partNo, { x: margin + (colWPart - pw) / 2, y: rBottom + 4, size: 7.2, font: fontRegular, color: cBlack });
       page.drawText(desc, { x: margin + colWPart + 5, y: rBottom + 4, size: 7.2, font: fontRegular, color: cBlack });
 
-      const nw = fontRegular.widthOfTextAtSize(neededStr, 7.5);
-      page.drawText(neededStr, { x: margin + colWPart + colWDesc + (colWNeeded - nw) / 2, y: rBottom + 4, size: 7.5, font: fontRegular, color: cBlack });
+      const nw = fontRegular.widthOfTextAtSize(neededStr, 7);
+      page.drawText(neededStr, { x: margin + colWPart + colWDesc + (colWNeeded - nw) / 2, y: rBottom + 4, size: 7, font: fontRegular, color: cBlack });
 
-      const sw = fontBold.widthOfTextAtSize(suppliedStr, 7.5);
-      page.drawText(suppliedStr, { x: margin + colWPart + colWDesc + colWNeeded + (colWSupplied - sw) / 2, y: rBottom + 4, size: 7.5, font: fontBold, color: cBlack });
+      const sw = fontBold.widthOfTextAtSize(suppliedStr, 7);
+      page.drawText(suppliedStr, { x: margin + colWPart + colWDesc + colWNeeded + (colWSupplied - sw) / 2, y: rBottom + 4, size: 7, font: fontBold, color: cBlack });
 
       const rw = fontRegular.widthOfTextAtSize(remarksStr, 7.2);
       page.drawText(remarksStr, {
