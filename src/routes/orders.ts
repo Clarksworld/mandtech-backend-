@@ -167,9 +167,10 @@ adminOrdersRouter.get('/stats', async (_req: Request, res: Response) => {
   const s = statsRes.rows[0];
   res.json({
     data: {
-      total:       Number(s.total),
-      placed:      Number(s.placed_count),
-      confirmed:   Number(s.confirmed_count),
+      total:        Number(s.total),
+      order_placed: Number(s.placed_count),
+      placed:       Number(s.placed_count),
+      confirmed:    Number(s.confirmed_count),
       processing:  Number(s.processing_count),
       in_transit:  Number(s.in_transit_count),
       delivered:   Number(s.delivered_count),
@@ -191,30 +192,30 @@ adminOrdersRouter.get('/', async (req: Request, res: Response) => {
 
   if (status && status !== 'all') {
     params.push(status);
-    conditions.push(`status = $${params.length}`);
+    conditions.push(`o.status = $${params.length}`);
   }
 
   if (search) {
     params.push(`%${search}%`);
     const idx = params.length;
-    conditions.push(`(id ILIKE $${idx} OR customer_name ILIKE $${idx} OR company ILIKE $${idx} OR email ILIKE $${idx} OR phone ILIKE $${idx})`);
+    conditions.push(`(o.id ILIKE $${idx} OR o.customer_name ILIKE $${idx} OR o.company ILIKE $${idx} OR o.email ILIKE $${idx} OR o.phone ILIKE $${idx})`);
   }
 
   const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
 
   const [countRes, dataRes] = await Promise.all([
-    pool.query(`SELECT COUNT(*) FROM orders ${where}`, params),
+    pool.query(`SELECT COUNT(*) FROM orders o ${where}`, params),
     pool.query(
       `SELECT o.*,
          (SELECT row_to_json(inv_sub)
           FROM (
-            SELECT id, invoice_number, doc_type, status, total, amount_paid, balance_due, due_date, currency
+            SELECT i.id, i.invoice_number, i.doc_type, i.status, i.total, i.amount_paid, i.balance_due, i.due_date, i.currency
             FROM invoices i
             WHERE i.status != 'cancelled'
               AND (
-                (o.quoted_invoice_id IS NOT NULL AND i.id::text = o.quoted_invoice_id)
+                (o.quoted_invoice_id IS NOT NULL AND i.id::text = o.quoted_invoice_id::text)
                 OR (o.quoted_invoice_number IS NOT NULL AND i.invoice_number = o.quoted_invoice_number)
-                OR (i.source_type = 'order' AND UPPER(i.source_id) = UPPER(o.id))
+                OR (i.source_type = 'order' AND i.source_id IS NOT NULL AND UPPER(i.source_id) = UPPER(o.id))
               )
             ORDER BY (CASE WHEN i.doc_type = 'invoice' THEN 0 ELSE 1 END), i.updated_at DESC
             LIMIT 1
